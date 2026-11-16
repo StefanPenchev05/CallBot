@@ -1,0 +1,188 @@
+import 'dotenv/config';
+import mongoose from 'mongoose';
+import type { Update } from 'telegraf/types';
+import { parseEnv } from './config/env.js';
+import { connectDatabase, databaseReady } from './config/database.js';
+import { createRedis, redisReady } from './config/redis.js';
+import { createBot } from './bot/telegram.bot.js';
+import { createApp } from './app.js';
+import { logger } from './utils/logger.js';
+import { errorInfo } from './utils/errors.js';
+import { Preference } from './models/Preference.model.js';
+import { Event } from './models/Event.model.js';
+import { Briefing } from './models/Briefing.model.js';
+import { Delivery } from './models/Delivery.model.js';
+import { Integration } from './models/Integration.model.js';
+import { EventRepository } from './events/event.repository.js';
+import { seedMockEvents } from './events/mock.provider.js';
+import { createOpenAI } from './ai/openai.client.js';
+import { BriefingService } from './ai/briefing.service.js';
+import { VoiceService } from './ai/voice.service.js';
+import { DeliveryService, MongoDeliveryLedger } from './delivery/delivery.service.js';
+import { TelegramDelivery } from './delivery/telegram.delivery.js';
+import { MongoBriefingStore } from './scheduling/briefing.repository.js';
+import { processBriefing } from './scheduling/briefing.worker.js';
+import { createQueues, createWorkers, scheduleJobs } from './scheduling/queues.js';
+import { WebhookReceipt } from './models/WebhookReceipt.model.js';
+import { GitHubClient } from './integrations/github/github.client.js';
+import { githubRouter } from './integrations/github/github.webhook.js';
+import { GmailOAuth } from './integrations/gmail/gmail.oauth.js';
+import { authorizedGmail } from './integrations/gmail/gmail.client.js';
+import { monitorApplications } from './integrations/monitoring/monitoring.service.js';
+import { syncSources } from './scheduling/sync.worker.js';
+import { createToolRegistry } from './ai/tools/tool.registry.js';
+import { ToolExecutor } from './ai/tools/tool.executor.js';
+import { AssistantService } from './ai/assistant.service.js';
+import { sourceStatuses } from './integrations/status.service.js';
+async function main() {
+  const env = parseEnv(process.env);
+  await connectDatabase(env.MONGODB_URI);
+  await Promise.all([
+    Preference.init(),
+    Event.init(),
+    Briefing.init(),
+    Delivery.init(),
+    Integration.init(),
+    WebhookReceipt.init(),
+  ]);
+  const redis = createRedis(env.REDIS_URL);
+  const workerRedis = createRedis(env.REDIS_URL, true);
+  await Promise.all([redis.connect(), workerRedis.connect()]);
+  const queues = createQueues(redis, env.QUEUE_PREFIX);
+  const events = new EventRepository();
+  const openai = createOpenAI(env);
+  if (env.ENABLE_MOCK_EVENTS) await seedMockEvents(events);
+  const github = env.ENABLE_GITHUB
+    ? new GitHubClient(env.GITHUB_TOKEN!, env.GITHUB_REPOSITORIES)
+    : undefined;
+  const oauth = env.ENABLE_GMAIL ? new GmailOAuth(env, redis) : undefined;
+  const registry = createToolRegistry(env, {
+    gmail: () => authorizedGmail(env),
+    github,
+    statuses: () => sourceStatuses(env),
+  });
+  const assistant = new AssistantService(
+    openai,
+    env.OPENAI_MODEL,
+    env.TELEGRAM_OWNER_ID,
+    new ToolExecutor(registry, env.TELEGRAM_OWNER_ID),
+    redis,
+    env.GITHUB_REPOSITORIES,
+    env.MONITORED_APPLICATIONS.map((a) => a.id),
+  );
+  const bot = createBot(env, {
+    status: async () =>
+      (await sourceStatuses(env))
+        .map(
+          (s) => `${s.source}: ${s.status}\n${s.detail}\nLast sync: ${s.lastSyncedAt ?? 'never'}`,
+        )
+        .join('\n\n'),
+    brief: async (updateId) => {
+      await queues.briefing.add('manual-briefing', {}, { jobId: `telegram-${updateId}` });
+    },
+    chat: (text, actor) => assistant.respond(text, actor),
+    gmailLink: oauth ? () => oauth.authorizationLink() : undefined,
+  });
+  const delivery = new DeliveryService(
+    new TelegramDelivery(bot.telegram),
+    new MongoDeliveryLedger(),
+  );
+  await scheduleJobs(queues, env);
+  const workers = createWorkers(
+    workerRedis,
+    {
+      telegram: async (update) => {
+        await bot.handleUpdate(update);
+      },
+      briefing: async (jobKey) => {
+        const pref = await Preference.findOne({ ownerId: env.TELEGRAM_OWNER_ID }).lean();
+        if (!pref) return; // Telegram requires the owner to initiate the private chat with /start.
+        await processBriefing(jobKey, {
+          store: new MongoBriefingStore(env.BRIEFING_INTERVAL_HOURS),
+          events,
+          generator: new BriefingService(openai, env.OPENAI_MODEL),
+          delivery,
+          voice: env.ENABLE_VOICE_BRIEFINGS
+            ? new VoiceService(openai, env.OPENAI_TTS_MODEL!, env.OPENAI_TTS_VOICE!)
+            : undefined,
+          sources: () => sourceStatuses(env),
+          chatId: env.TELEGRAM_OWNER_ID,
+          timezone: env.USER_TIMEZONE,
+          retentionDays: env.EVENT_RETENTION_DAYS,
+        });
+      },
+      sync: () => syncSources(env, events, github),
+      monitoring: () => monitorApplications(env.MONITORED_APPLICATIONS, events),
+    },
+    env.QUEUE_PREFIX,
+  );
+  let stopping = false;
+  let telegramReady = false;
+  const app = createApp({
+    githubRouter:
+      github && env.GITHUB_WEBHOOK_SECRET
+        ? githubRouter(env.GITHUB_WEBHOOK_SECRET, env.GITHUB_REPOSITORIES, events)
+        : undefined,
+    oauthRouter: oauth?.router(),
+    ready: async () =>
+      !stopping &&
+      telegramReady &&
+      (await databaseReady()) &&
+      (await redisReady(redis)) &&
+      (await redisReady(workerRedis)),
+    telegram:
+      env.TELEGRAM_MODE === 'webhook'
+        ? {
+            secret: env.TELEGRAM_WEBHOOK_SECRET!,
+            handle: async (update) => {
+              const data = update as Update;
+              await queues.telegram.add('update', data, { jobId: `update-${data.update_id}` });
+            },
+          }
+        : undefined,
+  });
+  const server = app.listen(env.PORT, () => logger.info({ port: env.PORT }, 'CallBot listening'));
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    const deadline = setTimeout(() => process.exit(1), 25_000).unref();
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    try {
+      bot.stop();
+    } catch {
+      /* Polling may not have started or webhook mode is active. */
+    }
+    await Promise.all(workers.map((w) => w.close()));
+    await Promise.all(Object.values(queues).map((q) => q.close()));
+    await Promise.all([redis.quit(), workerRedis.quit(), mongoose.disconnect(), closed]);
+    clearTimeout(deadline);
+  };
+  process.once('SIGTERM', () => void shutdown());
+  process.once('SIGINT', () => void shutdown());
+  if (env.TELEGRAM_MODE === 'webhook') {
+    bot.botInfo = await bot.telegram.getMe();
+    await bot.telegram.setWebhook(env.TELEGRAM_WEBHOOK_URL!, {
+      secret_token: env.TELEGRAM_WEBHOOK_SECRET,
+      allowed_updates: ['message'],
+    });
+    telegramReady = true;
+  } else {
+    void bot
+      .launch({ allowedUpdates: ['message'] }, () => {
+        telegramReady = true;
+      })
+      .catch((error: unknown) => {
+        process.exitCode = 1;
+        telegramReady = false;
+        logger.error({ error: errorInfo(error) }, 'Polling stopped');
+        void shutdown();
+      });
+  }
+}
+void main().catch((error: unknown) => {
+  logger.fatal(
+    { error: errorInfo(error) },
+    'Startup failed; check configuration and mandatory dependencies',
+  );
+  process.exit(1);
+});
