@@ -24,13 +24,27 @@ Telegram.prototype.callApi = async function (method, payload, options) {
 };
 globalThis.fetch = async (input, init) => {
   const url = input instanceof Request ? input.url : String(input);
-  if (url !== 'https://api.openai.com/v1/responses')
-    throw new Error('Unexpected outbound request blocked by test transport');
-  // Explicitly exclude authorization headers even though the test credentials are synthetic.
-  return nativeFetch(`${endpoint}/openai/responses`, {
-    method: 'POST',
+  const target = new URL(url);
+  let path: string;
+  let method: string;
+  if (
+    target.origin === 'https://api.openai.com' &&
+    ['/v1/responses', '/v1/audio/speech'].includes(target.pathname)
+  ) {
+    path = `/openai${target.pathname.slice(3)}`;
+    method = 'POST';
+  } else if (
+    target.origin === 'https://api.github.com' &&
+    target.pathname.startsWith('/repos/owner/repo/')
+  ) {
+    path = `/github${target.pathname}${target.search}`;
+    method = 'GET';
+  } else throw new Error('Unexpected outbound request blocked by test transport');
+  // Exclude authorization headers even though all test credentials are synthetic.
+  return nativeFetch(`${endpoint}${path}`, {
+    method,
     headers: { 'content-type': 'application/json' },
-    body: init?.body,
+    ...(method === 'POST' ? { body: init?.body } : {}),
     signal: init?.signal,
   });
 };

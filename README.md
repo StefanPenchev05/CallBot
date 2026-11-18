@@ -7,7 +7,8 @@ A private, single-owner Telegram assistant that summarizes persisted Gmail, GitH
 Requires Node.js 22.13+ (Node 24 also works), npm, and Docker Compose. No external credentials are needed for unit tests. Running the bot requires Telegram and OpenAI credentials.
 
 ```bash
-npm install
+cd /Users/stefanpenchev/Documents/CallBot
+npm ci
 test -e .env || (umask 077; cp .env.example .env)
 # Fill TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, OPENAI_API_KEY and OPENAI_MODEL.
 docker compose up -d --wait
@@ -88,17 +89,40 @@ This targets build cache, not named database volumes. See the [official builder-
 
 Do not run volume pruning, `docker compose down -v`, broad system pruning, or Docker's “Clean/Purge data”/factory reset as a routine fix. Those can remove valuable state. Keep the MongoDB disk guard enabled rather than lowering it to hide the problem. Docker Desktop's disk allocation can also be increased through [Settings](https://docs.docker.com/desktop/settings-and-maintenance/settings/), subject to host free space; aim for several GiB of headroom, not merely crossing 500 MiB.
 
-For validation in a full-Docker-disk environment, an existing native MongoDB installation can run on an isolated host directory/port, without touching Docker volumes:
+On 2026-11-18, Docker had **zero available bytes** and MongoDB exited with `No space left on device`. Redis ping alone is not sufficient on a full disk either. No Docker data was deleted. Use the cleanup procedure above or the installed native services below.
+
+For local development while Docker storage is full, existing native MongoDB and Redis installations can run on isolated host directories/ports without touching Docker volumes. Run each service in its own terminal:
 
 ```bash
+# Terminal 1: MongoDB
+cd /Users/stefanpenchev/Documents/CallBot
 mkdir -p .data/local-mongo
 mongod --dbpath "$PWD/.data/local-mongo" --bind_ip 127.0.0.1 --port 27019
-# Leave mongod running in this terminal. In another terminal:
-MONGODB_URI=mongodb://127.0.0.1:27019/callbot npm run smoke
-MONGODB_URI=mongodb://127.0.0.1:27019/callbot npm run dev
 ```
 
-This creates a separate database; it does not migrate the Docker database. Continue using the Compose Redis service on port 6380. A native fallback avoids the current Docker limit, but does not repair Docker's storage problem.
+```bash
+# Terminal 2: Redis
+cd /Users/stefanpenchev/Documents/CallBot
+mkdir -p .data/local-redis
+redis-server --bind 127.0.0.1 --port 6381 --dir "$PWD/.data/local-redis" --appendonly yes --maxmemory-policy noeviction
+```
+
+```bash
+# Terminal 3: application
+cd /Users/stefanpenchev/Documents/CallBot
+npm ci
+# Edit .env locally: keep existing Telegram settings and add OPENAI_API_KEY/OPENAI_MODEL.
+# Set MONGODB_URI=mongodb://127.0.0.1:27019/callbot
+# Set REDIS_URL=redis://127.0.0.1:6381
+open -e .env
+npm run smoke
+npm run build
+npm start
+```
+
+These directories persist the native services' state. They do not migrate existing Docker data or repair Docker storage. Stop foreground services with Ctrl-C. Keep MongoDB, Redis and CallBot running, and keep the Mac awake for scheduled reports. Shutdown/sleep delays execution; this local MVP does not wake the computer.
+
+If commands stall while reading files, check `ls -lO src/events/event.types.ts`. A `dataless` flag indicates an offloaded macOS file. In Finder, download/keep the CallBot folder locally, or place the checkout outside an optimized cloud-synced Documents folder. On this workstation, offloaded source/dependency files delayed initial checks; dependencies were restored with `npm ci` without changing the lockfile.
 
 ## Telegram setup
 
@@ -109,13 +133,13 @@ This creates a separate database; it does not migrate the Docker database. Conti
 
 Commands:
 
-| Command          | Behavior                                                                     |
-| ---------------- | ---------------------------------------------------------------------------- |
-| `/start`         | Save owner preferences and initialize the private chat                       |
-| `/help`          | Explain available commands                                                   |
-| `/status`        | Show source availability, synchronization timestamps and health observations |
-| `/brief`         | Queue a briefing through the same serialized pipeline as the schedule        |
-| `/connect_gmail` | Issue a one-time Gmail authorization link when Gmail is enabled              |
+| Command          | Behavior                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------------- |
+| `/start`         | Save owner preferences and initialize the private chat                                   |
+| `/help`          | Explain available commands                                                               |
+| `/status`        | Show source availability, synchronization timestamps, health and next scheduled briefing |
+| `/brief`         | Queue a briefing through the same serialized pipeline as the schedule                    |
+| `/connect_gmail` | Issue a one-time Gmail authorization link when Gmail is enabled                          |
 
 Ordinary text goes to the conversational assistant. Examples: “What failed in my repositories?”, “Which emails are unread?”, “What is the latest deployment status?” Unauthorized users and group chats are rejected before AI or integrations are invoked. Tools independently enforce the same authorization.
 
@@ -182,6 +206,32 @@ Checks run every `MONITOR_INTERVAL_SECONDS` (60 by default). Observations includ
 
 Requests are restricted to these configured URLs. All resolved IP addresses must be public unless that specific trusted target has `allowPrivateNetwork=true`. Connections are pinned to a validated DNS result; redirects are never followed. URL credentials and non-HTTP schemes are rejected. Explicit private-network permission is intended only for infrastructure you control. Health response bodies are discarded. Never-checked or stale targets are reported as unknown, even when the previous observation was healthy. A durable per-target outbox preserves transitions across an event-write failure.
 
+## First automatic briefing and scheduler inspection
+
+`BRIEFING_INTERVAL_HOURS=8` is the default. The backend registers the scheduler on startup and Redis persists it. `/start` is required once to authorize the destination; it does not create a separate scheduler. `/status` shows the next scheduled time in `USER_TIMEZONE`, the interval and whether the queue is paused. You can also inspect it locally:
+
+```bash
+npm run schedule -- --status
+```
+
+To verify the **scheduled job itself** immediately, without waiting eight hours:
+
+1. Complete configuration, run `npm run smoke`, and start CallBot. For a first demonstration, set `ENABLE_MOCK_EVENTS=true` before startup; its event is explicitly synthetic.
+2. Open [@StefanBriefingBot](https://t.me/StefanBriefingBot) in your private Telegram chat. Send `/start`, wait for its reply, then `/help` and `/status`.
+3. In a second application terminal, from the repository directory with the same `.env`, run:
+
+   ```bash
+   npm run schedule -- --run-now
+   ```
+
+4. Wait for the actual Telegram report. The command promotes the existing BullMQ scheduler-produced job; it does not create a `/brief` job or change the eight-hour repeat setting. It consumes that pending occurrence early, so inspect `/status` afterward for the next regular time. Run it once per deliberate check. This command is refused in production mode and before the owner has sent `/start`. It uses OpenAI and sends to the configured owner; a queued message alone does not prove delivery.
+5. Check the backend logs for `Background job started`, `Delivery attempt started`, `Delivery confirmed`, and `Background job completed`. These logs contain IDs/statuses, not message text or credentials. Database delivery records retain attempts and provider message IDs. Use the status-only database queries above, with the native database URI if using native MongoDB.
+6. With `ENABLE_VOICE_BRIEFINGS=true` plus valid speech model/voice settings, restart CallBot and trigger another deliberate check. Verify both text and the AI-labelled voice message. A voice failure is recorded separately; text is not resent.
+7. Restart CallBot using the same MongoDB/Redis data and `QUEUE_PREFIX`. `/status` should show one continuing schedule. Another deliberate test should not classify delivered events as new. Historical context and source availability may still be described.
+8. Leave the backend and databases running for the next regular eight-hour occurrence. Confirm the actual incoming message; the automated test suite validates the configured interval and execution path, not an eight-hour wall-clock soak.
+
+Source synchronization runs independently every five minutes by default, so wait until `/status` shows a completed sync before expecting new Gmail/GitHub events in the report. Monitoring events appear after the configured check interval. A failed sync is explicitly reported even when an earlier successful sync was recent.
+
 ## Architecture and delivery policy
 
 A modular monolith runs Express, Telegraf and BullMQ workers in one process:
@@ -246,6 +296,7 @@ Never commit `.env`, generated audio, tokens or database files. `.gitignore` and
 ```bash
 npm run build
 npm run test              # unit/HTTP tests; no credentials or database required
+npm run typecheck
 npm run lint
 npm run format:check
 
@@ -256,14 +307,25 @@ npm run test:integration # isolated callbot_test database, real Redis jobs
 Integration tests delete only records in the dedicated test database and require its name to end in `_test`. They never flush Redis; temporary queues use unique names or prefixes. The process-level suite launches the real server with only mandatory synthetic credentials, intercepts provider transports to a loopback fixture, and drives unauthorized/group rejection plus `/start` → `/brief` → database-acknowledged Telegram delivery. Its MongoDB databases and queue prefixes are unique to each test and cleaned up afterward. You can supply `TEST_MONGODB_URI` and `TEST_REDIS_URL` for isolated services, e.g. a native MongoDB on another port:
 
 ```bash
-TEST_MONGODB_URI=mongodb://127.0.0.1:27019/callbot_test npm run test:integration
+TEST_MONGODB_URI=mongodb://127.0.0.1:27019/callbot_test TEST_REDIS_URL=redis://127.0.0.1:6381 npm run test:integration
 ```
 
 `QUEUE_PREFIX` defaults to `bull`, preserving existing Redis job keys. Only change it for an intentionally isolated instance (the startup tests do this); changing it on an existing installation disconnects that instance from its previous queued work.
 
 A narrow npm override pins the lint toolchain's transitive `minimatch` dependency to a patched release; runtime dependencies do not depend on this override.
 
-Coverage includes owner authorization, disabled integrations, readiness, Telegram secrets, GitHub signatures/replay, concurrent event ingestion, Gmail cursor ordering/recovery/pagination/unread state, encryption, monitoring incidents/recovery/outbox/SSRF, structured output and event references, partial text and audio failure, acknowledgement crash recovery, real scheduler idempotency/global concurrency, strict tools, and bounded conversational function calling. All Telegram/OpenAI/GitHub/Gmail API calls are mocked in automated tests. On 2026-11-16, no real Telegram/OpenAI credentials were supplied: live-provider authentication and delivery remained pending by explicit choice. MongoDB/Redis and the local application workflow were exercised against real local services; the Docker MongoDB index-space failure was reproduced separately.
+Coverage includes owner authorization, disabled integrations, readiness, Telegram secrets, GitHub signatures/replay, concurrent event ingestion, Gmail cursor ordering/recovery/pagination/unread state, encryption, monitoring incidents/recovery/outbox/SSRF, structured output and event references, partial text and audio failure, acknowledgement crash recovery, real scheduler idempotency/global concurrency, strict tools, and bounded conversational function calling. Automated external-provider calls are mocked. The process suite now synchronizes fixture GitHub data, checks a controlled local HTTP failure, promotes an actual eight-hour scheduled job, retries a failed text delivery without discarding events, delivers mock-generated voice, restarts the real backend, reconciles unchanged source data and verifies the next report contains no already acknowledged events. Gmail tests cover mocked OAuth callback/replay/account restrictions, encrypted refresh tokens, the official SDK refresh flow, incremental persistence, duplicate prevention and sync failures. Monitoring tests use real loopback sockets and persisted incident/escalation/recovery state.
+
+Verification on 2026-11-18:
+
+| Classification                       | Result                                                                                                                                                                                         |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Verified with real provider          | Telegram `getMe` matches `@StefanBriefingBot`; `getWebhookInfo` shows no polling conflict. The configured owner ID differs from the bot ID.                                                    |
+| Verified with local services / mocks | Native MongoDB writes/indexes, Redis/Lua/jobs, local HTTP monitoring, owner authorization, commands/tools, scheduled text/voice delivery and restart recovery with mocked external transports. |
+| Not verified live                    | OpenAI generation and speech, Telegram owner identity/commands/text/voice delivery, Gmail and GitHub. OpenAI key/model and optional-provider credentials are absent locally.                   |
+| Failed                               | Docker MongoDB startup: Docker filesystem has no free space. Cleanup remains a manual action; no Docker data was deleted.                                                                      |
+
+The repository passes the complete unit/integration suite, type checking, lint, formatting and build against the isolated native services. The local `.env` itself fails smoke validation until `OPENAI_API_KEY` and `OPENAI_MODEL` are populated. Successful Telegram identity checks do not establish end-to-end delivery.
 
 ## Scope and next steps
 

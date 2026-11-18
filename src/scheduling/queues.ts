@@ -3,6 +3,7 @@ import type { Update } from 'telegraf/types';
 import type { Env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 import { errorInfo } from '../utils/errors.js';
+import { BRIEFING_SCHEDULER_ID } from './schedule.service.js';
 export const jobOptions = {
   attempts: 3,
   backoff: { type: 'exponential', delay: 5000 },
@@ -37,7 +38,7 @@ export async function scheduleJobs(
 ) {
   for (const queue of Object.values(queues)) await queue.setGlobalConcurrency(1);
   await queues.briefing.upsertJobScheduler(
-    'owner-briefing-v1',
+    BRIEFING_SCHEDULER_ID,
     { every: env.BRIEFING_INTERVAL_HOURS * 3600_000 },
     { name: 'briefing', data: {}, opts: jobOptions },
   );
@@ -92,6 +93,15 @@ export function createWorkers(
     }),
   ];
   for (const worker of workers) {
+    worker.on('active', (job) =>
+      logger.info(
+        { queue: worker.name, jobId: job.id, attempt: job.attemptsMade + 1 },
+        'Background job started',
+      ),
+    );
+    worker.on('completed', (job) =>
+      logger.info({ queue: worker.name, jobId: job.id }, 'Background job completed'),
+    );
     worker.on('failed', (job, error) =>
       logger.error(
         { queue: worker.name, jobId: job?.id, error: errorInfo(error) },

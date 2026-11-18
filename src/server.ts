@@ -34,6 +34,7 @@ import { createToolRegistry } from './ai/tools/tool.registry.js';
 import { ToolExecutor } from './ai/tools/tool.executor.js';
 import { AssistantService } from './ai/assistant.service.js';
 import { sourceStatuses } from './integrations/status.service.js';
+import { describeBriefingSchedule } from './scheduling/schedule.service.js';
 async function main() {
   const env = parseEnv(process.env);
   await connectDatabase(env.MONGODB_URI);
@@ -71,12 +72,14 @@ async function main() {
     env.MONITORED_APPLICATIONS.map((a) => a.id),
   );
   const bot = createBot(env, {
-    status: async () =>
-      (await sourceStatuses(env))
+    status: async () => {
+      const sources = (await sourceStatuses(env))
         .map(
           (s) => `${s.source}: ${s.status}\n${s.detail}\nLast sync: ${s.lastSyncedAt ?? 'never'}`,
         )
-        .join('\n\n'),
+        .join('\n\n');
+      return `${sources}\n\n${await describeBriefingSchedule(queues.briefing, env.USER_TIMEZONE)}`;
+    },
     brief: async (updateId) => {
       await queues.briefing.add('manual-briefing', {}, { jobId: `telegram-${updateId}` });
     },
@@ -96,7 +99,10 @@ async function main() {
       },
       briefing: async (jobKey) => {
         const pref = await Preference.findOne({ ownerId: env.TELEGRAM_OWNER_ID }).lean();
-        if (!pref) return; // Telegram requires the owner to initiate the private chat with /start.
+        if (!pref) {
+          logger.info({ jobId: jobKey }, 'Briefing skipped; owner must send /start');
+          return;
+        }
         await processBriefing(jobKey, {
           store: new MongoBriefingStore(env.BRIEFING_INTERVAL_HOURS),
           events,

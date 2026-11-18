@@ -18,9 +18,11 @@ export async function sourceStatuses(env: Env): Promise<SourceStatus[]> {
       lastSyncedAt: record?.lastSyncedAt?.toISOString() ?? null,
       detail: !enabled
         ? 'integration disabled'
-        : !fresh
-          ? 'not synchronized recently'
-          : 'synchronized; events may be limited by the documented lookback',
+        : record?.status === 'error'
+          ? 'latest synchronization failed; last successful data may be stale'
+          : !fresh
+            ? 'not synchronized recently'
+            : 'synchronized; events may be limited by the documented lookback',
     };
   };
   return [

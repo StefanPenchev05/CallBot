@@ -2,6 +2,7 @@ import { errorInfo } from '../utils/errors.js';
 import { Delivery } from '../models/Delivery.model.js';
 import type { DeliveryProvider } from './delivery.types.js';
 import { splitText } from './telegram.delivery.js';
+import { logger } from '../utils/logger.js';
 export interface DeliveryLedger {
   delivered(briefingId: string, channel: 'text' | 'voice', part: number): Promise<boolean>;
   begin(briefingId: string, channel: 'text' | 'voice', part: number): Promise<void>;
@@ -67,8 +68,10 @@ export class DeliveryService {
   ) {
     if (await this.ledger.delivered(id, channel, part)) return;
     await this.ledger.begin(id, channel, part);
+    logger.info({ briefingId: id, channel, part }, 'Delivery attempt started');
     try {
       await this.ledger.finish(id, channel, part, await send());
+      logger.info({ briefingId: id, channel, part }, 'Delivery confirmed');
     } catch (error) {
       const status = errorInfo(error).status;
       await this.ledger.fail(
@@ -76,6 +79,10 @@ export class DeliveryService {
         channel,
         part,
         status ? `DELIVERY_FAILED_OR_UNCONFIRMED_HTTP_${status}` : 'DELIVERY_FAILED_OR_UNCONFIRMED',
+      );
+      logger.warn(
+        { briefingId: id, channel, part, error: errorInfo(error) },
+        'Delivery failed or unconfirmed',
       );
       throw error;
     }

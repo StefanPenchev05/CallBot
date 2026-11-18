@@ -12,7 +12,7 @@ export interface BotServices {
   gmailLink?(): Promise<string>;
 }
 const HELP =
-  'CallBot — your private assistant\n/start — initialize\n/brief — request a briefing\n/status — source and monitoring status\n/help — commands\n/connect_gmail — authorize your configured Gmail account\nAsk a question in plain text. Tools are read-only. Voice briefings use an AI-generated voice.';
+  'CallBot — your private assistant\n/start — initialize\n/brief — request a briefing\n/status — sources, monitoring and next automatic briefing\n/help — commands\n/connect_gmail — authorize your configured Gmail account\nAsk a question in plain text. Tools are read-only. Voice briefings use an AI-generated voice.';
 export function createBot(env: Env, services: BotServices) {
   const bot = new Telegraf(env.TELEGRAM_BOT_TOKEN, { handlerTimeout: 120_000 });
   bot.use(ownerAuth(env.TELEGRAM_OWNER_ID));

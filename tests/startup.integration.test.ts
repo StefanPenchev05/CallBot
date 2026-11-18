@@ -7,6 +7,7 @@ import mongoose, { type Connection } from 'mongoose';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { createQueues, type Queues } from '../src/scheduling/queues.js';
+import { BRIEFING_SCHEDULER_ID } from '../src/scheduling/schedule.service.js';
 import { probeMongoDB, probeRedis } from '../src/diagnostics/smoke.js';
 
 const enabled = process.env.RUN_INTEGRATION_TESTS === 'true';
@@ -38,7 +39,9 @@ const message = (id: number, text: string, owner = 123, group = false) => ({
       ? { id: -1, type: 'group', title: 'Test group' }
       : { id: owner, type: 'private', first_name: 'Owner' },
     text,
-    entities: [{ type: 'bot_command', offset: 0, length: text.length }],
+    ...(text.startsWith('/')
+      ? { entities: [{ type: 'bot_command', offset: 0, length: text.length }] }
+      : {}),
   },
 });
 
@@ -58,6 +61,12 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
   let sent: { chat_id: number; text: string }[];
   let openaiCalls: number;
   let output: string;
+  let childEnv: NodeJS.ProcessEnv;
+  let voiceCalls: number;
+  let chatCalls: number;
+  let failDelivery: boolean;
+  let briefingInputs: { id: string; source: string }[][];
+  let githubSyncs: number;
   let exited: Promise<number | null> | undefined;
   beforeAll(async () => {
     if (!baseUri.split('?')[0]?.endsWith('_test'))
@@ -70,7 +79,64 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
         for await (const chunk of req) chunks.push(Buffer.from(chunk));
         const body: unknown = JSON.parse(Buffer.concat(chunks).toString() || '{}');
         res.setHeader('content-type', 'application/json');
-        if (req.url === '/telegram/getMe')
+        if (req.url === '/health-target') {
+          res.statusCode = 503;
+          res.end('{}');
+        } else if (req.url?.startsWith('/github/')) {
+          expect(req.method).toBe('GET');
+          const path = new URL(req.url, transport).pathname;
+          const date = '2026-11-17T12:00:00Z';
+          const issue = {
+            id: 1,
+            number: 1,
+            title: 'Fixture issue',
+            state: 'open',
+            updated_at: date,
+            created_at: date,
+          };
+          let result: unknown = [];
+          if (path.endsWith('/issues')) {
+            githubSyncs++;
+            result = [issue, { ...issue, id: 2, number: 2, pull_request: {} }];
+          } else if (path.endsWith('/actions/runs'))
+            result = {
+              workflow_runs: [
+                {
+                  id: 3,
+                  name: 'Build',
+                  status: 'completed',
+                  conclusion: 'failure',
+                  updated_at: date,
+                },
+              ],
+            };
+          else if (path.endsWith('/deployments'))
+            result = [{ id: 4, environment: 'local', created_at: date }];
+          else if (path.endsWith('/statuses'))
+            result = [{ id: 5, state: 'success', created_at: date }];
+          res.end(JSON.stringify(result));
+        } else if (req.url === '/openai/audio/speech') {
+          expect(body).toMatchObject({
+            model: 'fixture-speech',
+            voice: 'fixture-voice',
+            response_format: 'mp3',
+          });
+          res.setHeader('content-type', 'audio/mpeg');
+          res.end(Buffer.from([0x49, 0x44, 0x33, 0, 0]));
+        } else if (req.url === '/telegram/sendVoice') {
+          const audio = z
+            .object({
+              chat_id: z.literal(123),
+              voice: z.object({
+                source: z.object({ type: z.literal('Buffer'), data: z.array(z.number()) }),
+                filename: z.literal('briefing.mp3'),
+              }),
+            })
+            .parse(body);
+          expect(audio.voice.source.data.slice(0, 3)).toEqual([0x49, 0x44, 0x33]);
+          voiceCalls++;
+          res.end(JSON.stringify({ message_id: 1000 + voiceCalls }));
+        } else if (req.url === '/telegram/getMe')
           res.end(
             JSON.stringify({
               id: 999,
@@ -89,6 +155,11 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
           res.end(JSON.stringify(pending));
         } else if (req.url === '/telegram/sendMessage') {
           const data = z.object({ chat_id: z.number(), text: z.string() }).parse(body);
+          if (failDelivery && data.text.includes('Synthetic briefing delivered')) {
+            res.statusCode = 503;
+            res.end('{}');
+            return;
+          }
           sent.push(data);
           res.end(
             JSON.stringify({
@@ -98,6 +169,46 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
             }),
           );
         } else if (req.url === '/openai/responses') {
+          if (z.object({ input: z.array(z.unknown()) }).safeParse(body).success) {
+            chatCalls++;
+            const input = (body as { input: { type?: string; output?: string }[] }).input;
+            const toolOutput = input.find((item) => item.type === 'function_call_output');
+            if (toolOutput) expect(toolOutput.output).toContain('monitoring');
+            res.end(
+              JSON.stringify({
+                id: 'resp_chat',
+                object: 'response',
+                status: 'completed',
+                output: toolOutput
+                  ? [
+                      {
+                        type: 'message',
+                        id: 'msg_chat',
+                        role: 'assistant',
+                        status: 'completed',
+                        content: [
+                          {
+                            type: 'output_text',
+                            text: 'Read-only tool checked application status.',
+                            annotations: [],
+                          },
+                        ],
+                      },
+                    ]
+                  : [
+                      {
+                        type: 'function_call',
+                        id: 'fc_1',
+                        call_id: 'call_1',
+                        name: 'get_application_status',
+                        arguments: '{"applicationId":null}',
+                        status: 'completed',
+                      },
+                    ],
+              }),
+            );
+            return;
+          }
           openaiCalls++;
           const payload = z
             .object({
@@ -112,20 +223,19 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
             })
             .parse(body);
           const input = z
-            .object({ events: z.array(z.object({ id: z.string() })) })
+            .object({ events: z.array(z.object({ id: z.string(), source: z.string() })) })
             .parse(JSON.parse(payload.input));
+          briefingInputs.push(input.events);
           const report = {
             headline: 'Synthetic briefing delivered',
             summary: 'One synthetic demo event.',
             priority: 'low',
-            sections: [
-              {
-                source: 'github',
-                title: 'Demo',
-                content: 'Synthetic setup event only.',
-                eventIds: input.events.map((e) => e.id),
-              },
-            ],
+            sections: input.events.map((e) => ({
+              source: e.source,
+              title: 'Fixture',
+              content: 'Synthetic fixture event.',
+              eventIds: [e.id],
+            })),
             actionItems: [],
             spokenBriefing: 'Synthetic demo event.',
           };
@@ -175,17 +285,22 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
     sent = [];
     openaiCalls = 0;
     output = '';
+    voiceCalls = 0;
+    chatCalls = 0;
+    failDelivery = false;
+    briefingInputs = [];
+    githubSyncs = 0;
     child = undefined;
     exited = undefined;
   });
-  const start = () => {
+  const start = (overrides: NodeJS.ProcessEnv = {}) => {
     // Explicit environment excludes inherited credentials and optional integrations.
     child = spawn(
       process.execPath,
       ['--import', 'tsx', '--import', './tests/fixtures/provider-preload.ts', './src/server.ts'],
       {
         cwd: process.cwd(),
-        env: {
+        env: (childEnv = {
           PATH: process.env.PATH,
           HOME: process.env.HOME,
           NODE_ENV: 'test',
@@ -205,7 +320,8 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
           ENABLE_MOCK_EVENTS: 'true',
           CALLBOT_TEST_TRANSPORT: transport,
           DOTENV_CONFIG_PATH: '/dev/null',
-        },
+          ...overrides,
+        }),
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -222,16 +338,23 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
   };
   afterEach(async () => {
     if (child && child.exitCode === null) child.kill('SIGTERM');
-    if (exited)
-      await Promise.race([
-        exited,
-        new Promise((_, reject) =>
-          setTimeout(() => {
-            child?.kill('SIGKILL');
-            reject(new Error('Application failed to shut down'));
-          }, 8000).unref(),
-        ),
-      ]);
+    if (exited) {
+      const currentChild = child;
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          exited,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              currentChild?.kill('SIGKILL');
+              reject(new Error('Application failed to shut down'));
+            }, 8000).unref();
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     for (const queue of Object.values(queues)) {
       await queue.obliterate({ force: true });
       await queue.close();
@@ -287,6 +410,126 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
     expect(await connection.collection('integrations').countDocuments()).toBe(0);
     expect(output).not.toMatch(/fixture-token|fixture-key/);
   }, 20_000);
+  it('executes the real eight-hour scheduled job with sync, retry, voice and restart continuity', async () => {
+    const overrides = {
+      ENABLE_GITHUB: 'true',
+      GITHUB_TOKEN: 'fixture-github',
+      GITHUB_REPOSITORIES: 'owner/repo',
+      ENABLE_MOCK_EVENTS: 'false',
+      ENABLE_VOICE_BRIEFINGS: 'true',
+      OPENAI_TTS_MODEL: 'fixture-speech',
+      OPENAI_TTS_VOICE: 'fixture-voice',
+      MONITORED_APPLICATIONS: JSON.stringify([
+        {
+          id: 'local',
+          name: 'Local fixture',
+          url: `${transport}/health-target`,
+          allowPrivateNetwork: true,
+        },
+      ]),
+    };
+    const ready = () =>
+      eventually(async () => {
+        try {
+          return (await fetch(`http://127.0.0.1:${port}/health/ready`)).status === 200;
+        } catch {
+          return false;
+        }
+      });
+    const runScheduled = async () => {
+      const command = spawn(
+        process.execPath,
+        ['--import', 'tsx', 'src/diagnostics/schedule.ts', '--run-now'],
+        { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let result = '';
+      command.stdout.on('data', (chunk: Buffer) => {
+        result += chunk.toString();
+      });
+      command.stderr.on('data', (chunk: Buffer) => {
+        result += chunk.toString();
+      });
+      const [code] = await once(command, 'exit');
+      expect(code).toBe(0);
+      expect(result).toContain('repeat interval is unchanged');
+      expect(result).not.toMatch(/fixture-token|fixture-key|fixture-github/);
+    };
+    start(overrides);
+    await ready();
+    await eventually(async () => (await connection.collection('events').countDocuments()) === 6);
+    updates.push(message(10, '/start'));
+    await eventually(async () => sent.some((m) => m.text.includes('/help')));
+    updates.push(
+      message(11, '/help'),
+      message(12, '/status'),
+      message(13, 'How are my apps?', 456),
+      message(14, 'How are my apps?'),
+    );
+    await eventually(async () => sent.some((m) => m.text.includes('Read-only tool checked')));
+    expect(chatCalls).toBe(2);
+    expect(sent.some((m) => m.text.includes('Next scheduled briefing:'))).toBe(true);
+    expect(sent.every((m) => m.chat_id === 123)).toBe(true);
+    expect(await queues.briefing.getJobSchedulersCount()).toBe(1);
+    const scheduler = await queues.briefing.getJobScheduler(BRIEFING_SCHEDULER_ID);
+    expect(scheduler?.every).toBe(8 * 3600_000);
+    failDelivery = true;
+    await runScheduled();
+    await eventually(async () =>
+      Boolean(await connection.collection('deliveries').findOne({ status: 'failed' })),
+    );
+    expect(
+      await connection.collection('events').countDocuments({ reportedAt: { $exists: true } }),
+    ).toBe(0);
+    failDelivery = false;
+    await eventually(
+      async () =>
+        Boolean(
+          await connection
+            .collection('briefings')
+            .findOne({ completedAt: { $exists: true }, audioStatus: 'delivered' }),
+        ),
+      15_000,
+    );
+    expect(openaiCalls).toBe(1); // Retry reused the persisted generated report.
+    expect(voiceCalls).toBe(1);
+    expect(briefingInputs[0]).toHaveLength(6);
+    const briefing = await connection.collection('briefings').findOne();
+    expect(briefing?.jobKey).toContain(`repeat:${BRIEFING_SCHEDULER_ID}:`);
+    expect(await connection.collection('deliveries').findOne({ channel: 'text' })).toMatchObject({
+      attempts: 2,
+      status: 'delivered',
+    });
+    expect(
+      await connection.collection('events').countDocuments({ reportedAt: { $exists: true } }),
+    ).toBe(6);
+    const next = (await queues.briefing.getJobScheduler(BRIEFING_SCHEDULER_ID))?.next;
+    child!.kill('SIGTERM');
+    expect(await exited).toBe(0);
+    updates = [];
+    start(overrides);
+    await ready();
+    expect(await queues.briefing.getJobSchedulersCount()).toBe(1);
+    expect((await queues.briefing.getJobScheduler(BRIEFING_SCHEDULER_ID))?.next).toBe(next);
+    const syncCount = githubSyncs;
+    await queues.sync.add('sync', {});
+    await eventually(async () => githubSyncs > syncCount);
+    await eventually(async () => (await queues.sync.getActiveCount()) === 0);
+    expect(await connection.collection('events').countDocuments()).toBe(6);
+    await runScheduled();
+    await eventually(
+      async () =>
+        (await connection
+          .collection('briefings')
+          .countDocuments({ completedAt: { $exists: true } })) === 2,
+    );
+    expect(openaiCalls).toBe(2);
+    expect(briefingInputs[1]).toEqual([]);
+    expect(voiceCalls).toBe(2);
+    expect((await queues.briefing.getJobScheduler(BRIEFING_SCHEDULER_ID))?.every).toBe(
+      8 * 3600_000,
+    );
+    expect(output).not.toMatch(/fixture-token|fixture-key|fixture-github/);
+  }, 60_000);
   it('exits nonzero if Telegram polling cannot start', async () => {
     failPolling = true;
     start();

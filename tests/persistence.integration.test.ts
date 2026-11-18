@@ -19,6 +19,10 @@ import { createApp } from '../src/app.js';
 import { monitorApplications } from '../src/integrations/monitoring/monitoring.service.js';
 import { applicationSchema, parseEnv } from '../src/config/env.js';
 import { sourceStatuses } from '../src/integrations/status.service.js';
+import { OAuth2Client } from 'google-auth-library';
+import { GmailClient, newOAuthClient } from '../src/integrations/gmail/gmail.client.js';
+import { GmailSync, MongoGmailSyncStore } from '../src/integrations/gmail/gmail.sync.js';
+import { decrypt } from '../src/utils/encryption.js';
 import { GmailOAuth } from '../src/integrations/gmail/gmail.oauth.js';
 import { AssistantService } from '../src/ai/assistant.service.js';
 import { ToolExecutor } from '../src/ai/tools/tool.executor.js';
@@ -252,6 +256,77 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
     expect(await Event.countDocuments()).toBe(1);
     expect(await WebhookReceipt.countDocuments()).toBe(1);
   });
+  it('accepts signed PR, workflow and deployment webhooks and deduplicates resource versions', async () => {
+    const app = createApp({
+      ready: async () => true,
+      githubRouter: githubRouter('secret', ['owner/repo'], events),
+    });
+    const date = '2026-11-17T12:00:00Z';
+    const deployment = { id: 4, environment: 'local', created_at: date };
+    const fixtures = [
+      {
+        kind: 'pull_request',
+        payload: {
+          pull_request: {
+            id: 2,
+            number: 2,
+            title: 'Fixture PR',
+            state: 'open',
+            created_at: date,
+            updated_at: date,
+          },
+        },
+        type: 'github.pull_request',
+      },
+      {
+        kind: 'workflow_run',
+        payload: {
+          workflow_run: {
+            id: 3,
+            name: 'Build',
+            status: 'completed',
+            conclusion: 'failure',
+            updated_at: date,
+          },
+        },
+        type: 'github.workflow',
+      },
+      { kind: 'deployment', payload: { deployment }, type: 'github.deployment' },
+      {
+        kind: 'deployment_status',
+        payload: { deployment, deployment_status: { id: 5, state: 'success', created_at: date } },
+        type: 'github.deployment_status',
+      },
+    ];
+    for (const [i, fixture] of fixtures.entries()) {
+      const body = JSON.stringify({ repository: { full_name: 'owner/repo' }, ...fixture.payload });
+      const signature = 'sha256=' + createHmac('sha256', 'secret').update(body).digest('hex');
+      for (const suffix of ['first', 'same-resource'])
+        await request(app)
+          .post('/webhooks/github')
+          .set('Content-Type', 'application/json')
+          .set('X-GitHub-Event', fixture.kind)
+          .set('X-GitHub-Delivery', `delivery-${i}-${suffix}`)
+          .set('X-Hub-Signature-256', signature)
+          .send(body)
+          .expect(202);
+      expect(await Event.countDocuments({ type: fixture.type })).toBe(1);
+    }
+    expect(await Event.countDocuments()).toBe(4);
+    const denied = JSON.stringify({ repository: { full_name: 'other/repo' }, deployment });
+    await request(app)
+      .post('/webhooks/github')
+      .set('Content-Type', 'application/json')
+      .set('X-GitHub-Event', 'deployment')
+      .set('X-GitHub-Delivery', 'denied')
+      .set(
+        'X-Hub-Signature-256',
+        'sha256=' + createHmac('sha256', 'secret').update(denied).digest('hex'),
+      )
+      .send(denied)
+      .expect(403);
+    expect(await Event.countDocuments()).toBe(4);
+  });
   it('persists a monitoring outbox before publishing a transition and drains it after failure', async () => {
     const apps = [
       applicationSchema.parse({ id: 'test', name: 'Test', url: 'https://example.com' }),
@@ -283,6 +358,77 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
       detail: expect.stringContaining('health unknown'),
     });
   });
+  it('reports a failed recent synchronization as failed, not synchronized', async () => {
+    await Integration.create({
+      key: 'gmail',
+      source: 'gmail',
+      status: 'error',
+      lastSyncedAt: new Date(),
+      errorCode: 'GMAIL_SYNC_FAILED',
+    });
+    const statuses = await sourceStatuses({ ...env, ENABLE_GMAIL: true });
+    expect(statuses.find((s) => s.source === 'gmail')).toMatchObject({
+      status: 'error',
+      detail: expect.stringContaining('failed'),
+    });
+  });
+  it('persists local HTTP failures, timeout, escalation and recovery without duplicate alerts', async () => {
+    const { default: http } = await import('node:http');
+    let mode = 'healthy';
+    let calls = 0;
+    const server = http.createServer((_req, res) => {
+      calls++;
+      if (mode === 'timeout') return;
+      res.statusCode = mode === 'healthy' ? 200 : 503;
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const app = applicationSchema.parse({
+      id: 'real-local',
+      name: 'Local fixture',
+      url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+      allowPrivateNetwork: true,
+      timeoutMs: 150,
+    });
+    try {
+      await monitorApplications([app], events);
+      expect(await Event.countDocuments()).toBe(0);
+      mode = 'failed';
+      await monitorApplications([app], events);
+      // Each call reloads state from MongoDB, just as after a process restart.
+      await monitorApplications([app], new EventRepository());
+      mode = 'timeout';
+      await monitorApplications([app], new EventRepository());
+      await monitorApplications([app], new EventRepository());
+      const failure = await Integration.findOne({ key: 'monitoring:real-local' }).lean();
+      expect(failure?.state).toMatchObject({ health: 'unhealthy', failures: 4, reason: 'TIMEOUT' });
+      expect(Number(failure?.state.latencyMs)).toBeGreaterThanOrEqual(100);
+      expect(await Event.countDocuments()).toBe(2);
+      mode = 'healthy';
+      await monitorApplications([app], new EventRepository());
+      await monitorApplications([app], new EventRepository());
+      expect(await Event.distinct('type')).toEqual(
+        expect.arrayContaining([
+          'monitoring.incident',
+          'monitoring.repeated_failure',
+          'monitoring.recovery',
+        ]),
+      );
+      expect(await Event.countDocuments()).toBe(3);
+      expect(
+        (await Integration.findOne({ key: 'monitoring:real-local' }).lean())?.state,
+      ).toMatchObject({ health: 'healthy', failures: 0, statusCode: 200 });
+      const previousCalls = calls;
+      await monitorApplications(
+        [{ ...app, id: 'blocked-local', allowPrivateNetwork: false }],
+        events,
+      );
+      expect(calls).toBe(previousCalls);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
   it('creates single-use OAuth state and read-only authorization links', async () => {
     const oauth = new GmailOAuth(
       {
@@ -303,6 +449,138 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
       .query({ state: 'a'.repeat(43), code: 'fake' })
       .expect(400);
     expect(await Integration.countDocuments()).toBe(0);
+  });
+  it('completes mocked OAuth, encrypts the refresh token, rejects replay and a different mailbox', async () => {
+    const configured = {
+      ...env,
+      ENABLE_GMAIL: true,
+      GOOGLE_CLIENT_ID: 'fixture-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-secret',
+      GOOGLE_REDIRECT_URI: 'http://localhost:3000/oauth/google/callback',
+      GMAIL_ACCOUNT_EMAIL: 'owner@example.com',
+      ENCRYPTION_KEY: 'ab'.repeat(32),
+    };
+    const oauth = new GmailOAuth(configured, redis);
+    const token = vi.spyOn(OAuth2Client.prototype, 'getToken').mockResolvedValue({
+      tokens: { access_token: 'fixture-access', refresh_token: 'fixture-refresh' },
+      res: null,
+    } as never);
+    const profile = vi
+      .spyOn(GmailClient.prototype, 'profile')
+      .mockResolvedValue({ emailAddress: 'owner@example.com', historyId: '100' });
+    try {
+      const app = createApp({ ready: async () => true, oauthRouter: oauth.router() });
+      const url = new URL(await oauth.authorizationLink());
+      const query = { state: url.searchParams.get('state'), code: 'fixture-code' };
+      await request(app).get('/oauth/google/callback').query(query).expect(200);
+      const saved = await Integration.findOne({ key: 'gmail' })
+        .select('+encryptedCredentials')
+        .lean();
+      expect(decrypt(saved!.encryptedCredentials!, configured.ENCRYPTION_KEY)).toBe(
+        'fixture-refresh',
+      );
+      expect(
+        (await Integration.findOne({ key: 'gmail' }).lean())?.encryptedCredentials,
+      ).toBeUndefined();
+      expect(token.mock.calls[0]?.[0]).toMatchObject({
+        code: 'fixture-code',
+        codeVerifier: expect.any(String),
+      });
+      await request(app).get('/oauth/google/callback').query(query).expect(400);
+      expect(token).toHaveBeenCalledOnce();
+      profile.mockResolvedValue({ emailAddress: 'different@example.com', historyId: '200' });
+      const wrong = new URL(await oauth.authorizationLink());
+      await request(app)
+        .get('/oauth/google/callback')
+        .query({ state: wrong.searchParams.get('state'), code: 'fixture-code' })
+        .expect(403);
+      expect((await Integration.findOne({ key: 'gmail' }).lean())?.accountId).toBe(
+        'owner@example.com',
+      );
+    } finally {
+      token.mockRestore();
+      profile.mockRestore();
+    }
+  });
+  it('refreshes through the Google SDK and only reads Gmail metadata with the refreshed token', async () => {
+    const auth = newOAuthClient({
+      ...env,
+      GOOGLE_CLIENT_ID: 'client',
+      GOOGLE_CLIENT_SECRET: 'secret',
+    });
+    auth.setCredentials({ refresh_token: 'fixture-refresh' });
+    const exchange = vi.spyOn(auth.transporter, 'request').mockResolvedValue({
+      data: { access_token: 'fixture-access', expires_in: 3600, token_type: 'Bearer' },
+    } as never);
+    const fetcher = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ emailAddress: 'owner@example.com', historyId: '100' })),
+    );
+    const client = new GmailClient(auth, fetcher);
+    await client.profile();
+    await client.profile();
+    expect(exchange).toHaveBeenCalledOnce();
+    expect(exchange.mock.calls[0]?.[0]).toMatchObject({
+      url: 'https://oauth2.googleapis.com/token',
+      method: 'POST',
+    });
+    expect(String(exchange.mock.calls[0]?.[0]?.data)).toContain('grant_type=refresh_token');
+    expect(fetcher).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: '/gmail/v1/users/me/profile' }),
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer fixture-access' },
+        redirect: 'error',
+      }),
+    );
+    for (const call of fetcher.mock.calls)
+      expect((call as unknown[])[1]).not.toHaveProperty('method'); // GET default; no mutation endpoints.
+    exchange.mockRestore();
+  });
+  it('persists Gmail incremental sync, deduplication, unread changes and a visible failure without cursor loss', async () => {
+    const client = {
+      profile: vi.fn(async () => ({ emailAddress: 'owner@example.com', historyId: '100' })),
+      list: vi.fn(async () => ({ messages: [{ id: 'mail-1' }] })),
+      message: vi.fn(async () => ({
+        id: 'mail-1',
+        threadId: 'thread-1',
+        snippet: 'Fixture snippet',
+        labelIds: ['UNREAD'],
+        internalDate: '1700000000000',
+      })),
+      history: vi.fn(async () => ({
+        historyId: '200',
+        history: [
+          {
+            messagesAdded: [{ message: { id: 'mail-1' } }],
+            labelsAdded: [],
+            labelsRemoved: [],
+            messagesDeleted: [],
+          },
+        ],
+      })),
+    };
+    const run = () =>
+      new GmailSync(client, new MongoGmailSyncStore(new EventRepository()), 7).run();
+    await run();
+    await run();
+    expect(await Event.countDocuments()).toBe(1);
+    expect((await Integration.findOne({ key: 'gmail' }).lean())?.cursor).toBe('200');
+    client.message.mockResolvedValue({
+      id: 'mail-1',
+      threadId: 'thread-1',
+      snippet: 'Fixture snippet',
+      labelIds: [],
+      internalDate: '1700000000000',
+    });
+    await run();
+    expect((await Event.findOne().lean())?.metadata.unread).toBe(false);
+    client.history.mockRejectedValue(new Error('Synthetic provider outage'));
+    await expect(run()).rejects.toThrow();
+    expect(await Integration.findOne({ key: 'gmail' }).lean()).toMatchObject({
+      cursor: '200',
+      status: 'error',
+      errorCode: 'GMAIL_SYNC_FAILED',
+    });
   });
   it('runs the Responses function-call loop with the last delivered briefing and bounded history', async () => {
     await Briefing.create({
