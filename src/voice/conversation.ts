@@ -7,7 +7,7 @@ import { Preference } from '../models/Preference.model.js';
 import { VoiceJob } from '../models/VoiceJob.model.js';
 import { StoredMessage } from '../models/Message.model.js';
 import { assertOwner, type Actor } from '../bot/middleware/owner-auth.middleware.js';
-import type { AssistantService } from '../ai/assistant.service.js';
+import type {TurnResponder} from '../dot/contracts.js';
 import type { SessionService } from '../conversation/session.service.js';
 import type { Env } from '../config/env.js';
 import type { Recognition, Synthesis } from './speech.js';
@@ -34,7 +34,7 @@ export class VoiceConversation {
   constructor(
     private env: Env,
     private speech: Recognition & Synthesis,
-    private assistant: AssistantService,
+    private assistant: TurnResponder,
     private sessions: SessionService,
     private telegram: Telegram,
     connection: ConnectionOptions,
@@ -50,13 +50,14 @@ export class VoiceConversation {
   }
   async start(connection: ConnectionOptions) {
     await VoiceJob.init();
-    await cleanup(this.env).catch(()=>logger.warn('Voice workspace cleanup deferred'));
+    await cleanup(this.env).catch(() => logger.warn('Voice workspace cleanup deferred'));
     await this.queue.setGlobalConcurrency(1);
     await this.queue.upsertJobScheduler('recover', { every: 30000 }, { name: 'recover', data: {} });
     this.worker = new Worker(
       this.queue.name,
       async (job) => {
-        if (job.name === 'recover') await cleanup(this.env).catch(()=>logger.warn('Voice workspace cleanup deferred'));
+        if (job.name === 'recover')
+          await cleanup(this.env).catch(() => logger.warn('Voice workspace cleanup deferred'));
         await this.drain();
       },
       { connection, prefix: this.env.QUEUE_PREFIX, concurrency: 1 },

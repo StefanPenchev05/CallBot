@@ -200,10 +200,11 @@ export async function runSmokeChecks(
     {
       check: 'configuration',
       status: speech.ok ? 'PASS' : 'FAIL',
-      detail: `Reasoning ${env.LLM_PROVIDER}; STT ${env.ENABLE_VOICE_INPUT ? env.STT_PROVIDER : 'disabled'}; TTS ${env.TTS_PROVIDER ?? env.VOICE_PROVIDER}. ${speech.detail}. Configuration valid. Gmail ${env.ENABLE_GMAIL ? 'enabled' : 'disabled'}; GitHub ${env.ENABLE_GITHUB ? 'enabled' : 'disabled'}; neither connector is contacted by this smoke test.`,
+      detail: `Reasoning ${env.ASSISTANT_MODE==='dot'?'personal Dot':'explicit fallback '+env.LLM_PROVIDER}; STT ${env.ENABLE_VOICE_INPUT ? env.STT_PROVIDER : 'disabled'}; TTS ${env.TTS_PROVIDER ?? env.VOICE_PROVIDER}. ${speech.detail}. Configuration valid. Gmail ${env.ENABLE_GMAIL ? 'enabled' : 'disabled'}; GitHub ${env.ENABLE_GITHUB ? 'enabled' : 'disabled'}; neither connector is contacted by this smoke test.`,
     },
   ];
   for (const check of ['mongodb', 'redis', 'telegram', 'reasoning'] as const) {
+    if(check==='reasoning' && env.ASSISTANT_MODE==='dot'){results.push({check,status:'SKIP', detail:'Dot mode. Verify the owner-installed MCP plugin and event subscription in Chief.'});continue;}
     if (localOnly && (check === 'telegram' || check === 'reasoning')) {
       results.push({
         check,

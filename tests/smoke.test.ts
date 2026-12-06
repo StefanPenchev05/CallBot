@@ -10,6 +10,7 @@ import {
 const env = {
   MONGODB_URI: 'mongodb://localhost/test',
   REDIS_URL: 'redis://localhost:6379',
+  ASSISTANT_MODE: 'explicit-fallback',
   TELEGRAM_BOT_TOKEN: 'fake-secret-token',
   TELEGRAM_OWNER_ID: '123',
   OPENAI_API_KEY: 'fake-openai-secret',

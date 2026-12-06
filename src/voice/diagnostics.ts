@@ -77,7 +77,7 @@ export async function voiceState(env: Env, db: mongo.Db) {
   const time = (v: unknown) => (v instanceof Date ? v.toISOString() : 'none');
   return [
     'Reasoning ' +
-      env.LLM_PROVIDER +
+      (env.ASSISTANT_MODE==='dot'?'personal Dot':'explicit fallback '+env.LLM_PROVIDER) +
       ' | STT ' +
       (env.ENABLE_VOICE_INPUT ? env.STT_PROVIDER : 'disabled') +
       ' | TTS ' +

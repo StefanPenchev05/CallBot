@@ -1,4 +1,5 @@
 import { voiceFields } from '../voice/config.js';
+import {dotConfig} from '../dot/config.js';
 import { z } from 'zod';
 
 const optional = z.preprocess((v) => (v === '' ? undefined : v), z.string().optional());
@@ -65,6 +66,7 @@ const schema = z
     TELEGRAM_MODE: z.enum(['polling', 'webhook']).default('polling'),
     TELEGRAM_WEBHOOK_URL: optional,
     TELEGRAM_WEBHOOK_SECRET: optional,
+    ...dotConfig,
     LLM_PROVIDER: z.enum(['openai', 'groq', 'local']).default('openai'),
     OPENAI_API_KEY: optional,
     OPENAI_MODEL: optional,
@@ -167,9 +169,17 @@ const schema = z
         if (!env[key])
           ctx.addIssue({ code: 'custom', path: [key], message: 'Required for enabled feature' });
     };
+    if(env.ASSISTANT_MODE==='explicit-fallback'){
     if (env.LLM_PROVIDER === 'openai') requireFields(['OPENAI_API_KEY', 'OPENAI_MODEL']);
     if (env.LLM_PROVIDER === 'groq') requireFields(['GROQ_API_KEY', 'GROQ_MODEL']);
     if (env.LLM_PROVIDER === 'local') requireFields(['LOCAL_LLM_MODEL']);
+    }
+    if(env.ENABLE_DOT_MCP){
+      requireFields(['DOT_MCP_RESOURCE','DOT_OAUTH_ISSUER','DOT_OAUTH_JWKS_URL','DOT_OAUTH_SUBJECT','DOT_CALLBACK_ORIGIN','ENCRYPTION_KEY']);
+      if(env.DOT_MCP_RESOURCE && new URL('/mcp', env.DOT_MCP_RESOURCE).href!==env.DOT_MCP_RESOURCE)ctx.addIssue({code:'custom',path:['DOT_MCP_RESOURCE'],message:'Expected canonical HTTPS /mcp URL'});
+      if(env.DOT_CALLBACK_ORIGIN && new URL(env.DOT_CALLBACK_ORIGIN).origin!==env.DOT_CALLBACK_ORIGIN)ctx.addIssue({code:'custom',path:['DOT_CALLBACK_ORIGIN'],message:'Expected an exact HTTPS origin'});
+      if(!/^[a-f0-9]{64}$/i.test(env.ENCRYPTION_KEY??''))ctx.addIssue({code:'custom',path:['ENCRYPTION_KEY'],message:'32-byte hex key required'});
+    }
     const tts = env.TTS_PROVIDER ?? env.VOICE_PROVIDER;
     const voiceIssue = (key: string) =>
       ctx.addIssue({

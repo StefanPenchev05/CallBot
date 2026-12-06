@@ -92,6 +92,9 @@ export class DeliveryService {
     for (const [part, value] of parts.entries())
       await this.send(id, 'text', part, () => this.provider.sendText(chatId, value));
   }
+  voiceConfirmed(id: string) {
+    return this.ledger.delivered(id, 'voice', 0);
+  }
   async voice(id: string, chatId: number, audio: Buffer) {
     await this.send(id, 'voice', 0, () => this.provider.sendVoice(chatId, audio));
   }

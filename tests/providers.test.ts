@@ -10,6 +10,7 @@ const env = {
   MONGODB_URI: 'mongodb://localhost/test',
   REDIS_URL: 'redis://localhost',
   TELEGRAM_OWNER_ID: '1',
+  ASSISTANT_MODE: 'explicit-fallback',
   TELEGRAM_BOT_TOKEN: 'test',
 };
 const request: Request = {

@@ -18,6 +18,9 @@ import { seedMockEvents } from './events/mock.provider.js';
 import { Conversation } from './models/Conversation.model.js';
 import { StoredMessage } from './models/Message.model.js';
 import { SessionService } from './conversation/session.service.js';
+import {EventBridge,dotResponder} from './dot/bridge.js';
+import {dotMcp} from './dot/mcp.js';
+import {DotReceipt,DotSubscription} from './dot/models.js';
 import { createProvider } from './ai/providers/provider.factory.js';
 import { BriefingService } from './ai/briefing.service.js';
 import { cleanup as cleanupVoiceFiles } from './voice/audio.js';
@@ -59,7 +62,7 @@ async function main() {
   await Promise.all([redis.connect(), workerRedis.connect()]);
   const queues = createQueues(redis, env.QUEUE_PREFIX);
   const events = new EventRepository();
-  const provider = createProvider(env);
+  const provider = env.ASSISTANT_MODE==='explicit-fallback'?createProvider(env):undefined;
   const sessions = new SessionService(env, redis);
   if (env.ENABLE_MOCK_EVENTS) await seedMockEvents(events);
   const github = env.ENABLE_GITHUB
@@ -71,15 +74,18 @@ async function main() {
     github,
     statuses: () => sourceStatuses(env),
   });
-  const assistant = new AssistantService(
+  let bridge:EventBridge|undefined;
+  if(env.ENABLE_DOT_MCP){await Promise.all([DotReceipt.init(),DotSubscription.init()]);bridge=new EventBridge(env,()=>bot.telegram.sendMessage(env.TELEGRAM_OWNER_ID,'CallBot received the approved Dot bridge test.'))}
+  const assistant = provider? new AssistantService(
     provider,
     env,
     new ToolExecutor(registry, env.TELEGRAM_OWNER_ID),
     sessions,
-  );
+  ):dotResponder(env,sessions,bridge);
   const speech = createSpeech(env);
   let voice: VoiceConversation | undefined;
-  const bot = createBot(env, {
+  const bot:ReturnType<typeof createBot> = createBot(env, {
+    dotBrief:!provider?(actor,id)=>assistant.respond('Please prepare my briefing using your authorized connections.',actor,String(id)):undefined,
     turn:
       env.ENABLE_VOICE_INPUT || env.ENABLE_VOICE_REPLIES
         ? (actor, input) => voice!.accept(actor, input)
@@ -99,7 +105,7 @@ async function main() {
         voice
           ? await voice.status()
           : 'Reasoning ' +
-            env.LLM_PROVIDER +
+            (env.ASSISTANT_MODE==='dot'?'personal Dot':'explicit fallback '+env.LLM_PROVIDER) +
             ' | conversation speech disabled; briefing TTS ' +
             (env.ENABLE_VOICE_BRIEFINGS ? (env.TTS_PROVIDER ?? env.VOICE_PROVIDER) : 'disabled'),
         (await speechReadiness(env)).detail,
@@ -116,8 +122,14 @@ async function main() {
     voice = new VoiceConversation(env, speech, assistant, sessions, bot.telegram, redis);
     await voice.start(workerRedis);
   }
-  const sweepBriefingFiles=!voice && env.ENABLE_VOICE_BRIEFINGS && [(env.TTS_PROVIDER??env.VOICE_PROVIDER),env.TTS_FALLBACK_PROVIDER].some(id=>id==='edge'||id==='piper');
-  if(sweepBriefingFiles)await cleanupVoiceFiles(env).catch(()=>logger.warn('Voice workspace cleanup deferred'));
+  const sweepBriefingFiles =
+    !voice &&
+    env.ENABLE_VOICE_BRIEFINGS &&
+    [env.TTS_PROVIDER ?? env.VOICE_PROVIDER, env.TTS_FALLBACK_PROVIDER].some(
+      (id) => id === 'edge' || id === 'piper',
+    );
+  if (sweepBriefingFiles)
+    await cleanupVoiceFiles(env).catch(() => logger.warn('Voice workspace cleanup deferred'));
   const delivery = new DeliveryService(
     new TelegramDelivery(bot.telegram),
     new MongoDeliveryLedger(),
@@ -130,7 +142,9 @@ async function main() {
         await bot.handleUpdate(update);
       },
       briefing: async (jobKey) => {
-        if(sweepBriefingFiles)await cleanupVoiceFiles(env).catch(()=>logger.warn('Voice workspace cleanup deferred'));
+        if(!provider)return;
+        if (sweepBriefingFiles)
+          await cleanupVoiceFiles(env).catch(() => logger.warn('Voice workspace cleanup deferred'));
         const pref = await Preference.findOne({ ownerId: env.TELEGRAM_OWNER_ID }).lean();
         if (!pref) {
           logger.info({ jobId: jobKey }, 'Briefing skipped; owner must send /start');
@@ -162,6 +176,7 @@ async function main() {
   let stopping = false;
   let telegramReady = false;
   const app = createApp({
+    dotRouter:bridge?dotMcp(env,bridge):undefined,
     githubRouter:
       github && env.GITHUB_WEBHOOK_SECRET
         ? githubRouter(env.GITHUB_WEBHOOK_SECRET, env.GITHUB_REPOSITORIES, events)

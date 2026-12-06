@@ -11,7 +11,8 @@ export interface BriefingDependencies {
   store: BriefingStore;
   events: Pick<EventRepository, 'unreported' | 'byIds' | 'acknowledge'>;
   generator: Pick<BriefingService, 'generate'>;
-  delivery: Pick<DeliveryService, 'text' | 'voice'>;
+  delivery: Pick<DeliveryService, 'text' | 'voice'> &
+    Partial<Pick<DeliveryService, 'voiceConfirmed'>>;
   voice?: { generate(text: string): Promise<Buffer> };
   sources(): Promise<SourceStatus[]>;
   chatId: number;
@@ -66,7 +67,9 @@ export async function processBriefing(jobKey: string, deps: BriefingDependencies
     throw error;
   }
   if (b.audioStatus === 'sending')
-    await deps.store.update(b.id, { audioStatus: 'delivery_unknown' });
+    await deps.store.update(b.id, {
+      audioStatus: (await deps.delivery.voiceConfirmed?.(b.id)) ? 'delivered' : 'delivery_unknown',
+    });
   if (deps.voice && ['disabled', 'pending'].includes(b.audioStatus)) {
     let sending = false;
     try {

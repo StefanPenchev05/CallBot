@@ -11,6 +11,7 @@ export interface BotServices {
   turn?(actor: Actor, input: Incoming): Promise<string | undefined>;
   cancel?(id: number): Promise<void>;
   status(): Promise<string>;
+  dotBrief?(actor:Actor,id:number):Promise<string>;
   brief(updateId: number): Promise<void>;
   session(cmd: Command, actor: Actor, id: number): Promise<string>;
   chat(text: string, actor: Actor, id: number): Promise<string>;
@@ -48,6 +49,7 @@ export function createBot(env: Env, services: BotServices) {
       await ctx.reply('Please send /start first.');
       return;
     }
+    if(services.dotBrief){await ctx.reply(await services.dotBrief({userId:ctx.from.id,chatId:ctx.chat.id,chatType:ctx.chat.type},ctx.message.message_id));return;}
     await services.brief(ctx.update.update_id);
     await ctx.reply('Your briefing is queued. I will send it here when ready.');
   });
