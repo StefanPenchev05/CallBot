@@ -6,9 +6,14 @@ const schema = new Schema(
     timezone: { type: String, required: true },
     voiceEnabled: { type: Boolean, default: false },
     sessionActive: { type: Boolean, default: false },
-    historyMigrated: {type:Boolean,default:false},
-    lastSessionCommand:Number,
-    pendingSession:{type:new Schema({messageId:{type:Number,required:true},previous:String,next:String},{_id:false})},
+    historyMigrated: { type: Boolean, default: false },
+    lastSessionCommand: Number,
+    pendingSession: {
+      type: new Schema(
+        { messageId: { type: Number, required: true }, previous: String, next: String },
+        { _id: false },
+      ),
+    },
     // Legacy source retained for recovery after the one-time conversation import.
     history: {
       type: [

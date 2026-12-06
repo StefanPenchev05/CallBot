@@ -1,16 +1,16 @@
-# CallBot
+# Chief (CallBot)
 
-A private, single-owner Telegram assistant that summarizes persisted Gmail, GitHub and application-health events with OpenAI. It sends text briefings, optionally adds an AI-generated voice message, and answers follow-up questions through six read-only tools.
+A private, single-owner Telegram assistant that summarizes persisted Gmail, GitHub and application-health events with your selected reasoning provider. It sends text briefings, optionally adds an AI-generated voice message, and answers follow-up questions through six read-only tools.
 
 ## Quick start
 
-Requires Node.js 22.13+ (Node 24 also works), npm, and Docker Compose. No external credentials are needed for unit tests. Running the bot requires Telegram and OpenAI credentials.
+Requires Node.js 22.13+ (Node 24 also works), npm, and Docker Compose. No external credentials are needed for unit tests. Running the bot requires a Telegram bot token and a configured reasoning provider.
 
 ```bash
 cd /Users/stefanpenchev/Documents/CallBot
 npm ci
 test -e .env || (umask 077; cp .env.example .env)
-# Fill TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID, OPENAI_API_KEY and OPENAI_MODEL.
+# Fill TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID and the settings for your reasoning provider.
 docker compose up -d --wait
 npm run smoke
 npm run dev
@@ -18,7 +18,7 @@ npm run dev
 
 MongoDB is on `127.0.0.1:27018`, Redis on `127.0.0.1:6380`. These development services bind only to loopback and use persistent named volumes. Override `MONGO_PORT` / `REDIS_PORT` if needed, and update the application URIs accordingly. MongoDB needs sufficient free disk space to create indexes; a passing ping alone does not establish that writes can succeed.
 
-Send `/start` to the bot in a **private chat**, then `/brief`. Set `ENABLE_MOCK_EVENTS=true` for an initial demo before connecting sources. It inserts one stable, explicitly synthetic event into MongoDB; repeated restarts do not create more demo events. Demo mode uses your configured OpenAI and Telegram providers; it does not mock them or establish that their credentials work. Disable the flag when ready for real data.
+Send `/start` to the bot in a **private chat**, then `/brief`. Set `ENABLE_MOCK_EVENTS=true` for an initial demo before connecting sources. It inserts one stable, explicitly synthetic event into MongoDB; repeated restarts do not create more demo events. Demo mode uses your configured reasoning provider and Telegram; it does not mock them or establish that their credentials work. Disable the flag when ready for real data.
 
 ```bash
 npm run build
@@ -41,11 +41,11 @@ npm run smoke
 npm run smoke -- --local-only
 ```
 
-The smoke command checks the Node version, installed runtime dependencies, and the same environment schema as startup. It then checks MongoDB connectivity **and a temporary write/read/unique-index operation**, Redis connectivity/write/read/Lua access, Telegram `getMe` and the configured polling/webhook mode, and the configured OpenAI model through the production structured-briefing adapter using synthetic input. The OpenAI check makes a small billable Responses API request (with at most one structured-output retry). It does not use real mail, repositories, conversation history or application events.
+The smoke command checks the Node version, installed runtime dependencies, and the same environment schema as startup. It then checks MongoDB connectivity **and a temporary write/read/unique-index operation**, Redis connectivity/write/read/Lua access, Telegram `getMe` and the configured polling/webhook mode, and the selected reasoning model through the production structured-briefing adapter using synthetic input. The reasoning check calls your configured provider (with at most one structured-output retry). It does not use real mail, repositories, conversation history or application events.
 
 Results are `PASS`, `FAIL`, or `SKIP`, with nonzero exit status for failures. Configuration failures name fields without printing values. Provider/network errors are reduced to fixed messages and safe HTTP status guidance; raw errors, credentials, connection URLs, response bodies and prompts are not printed. MongoDB uses a unique temporary collection and removes only that collection; Redis uses a unique expiring key and removes only that key. Neither application data nor Docker resources are deleted. Run the smoke test with credentials permitted to create/drop its own diagnostic collection and create an index.
 
-`--local-only` still validates configuration syntax, but skips all Telegram/OpenAI calls and explicitly leaves them unverified. The normal smoke test does **not** send Telegram messages, poll/consume updates, register/delete webhooks, or contact optional Gmail/GitHub integrations. If it finds an existing webhook in polling mode, it reports the conflict without changing it. Stop the other deployment or intentionally choose the correct mode before continuing. It checks whether the owner ID accidentally equals the bot ID, but cannot establish that a configured numeric ID belongs to you. TTS and conversational function calls are outside the connectivity check.
+`--local-only` still validates configuration syntax, but skips all Telegram and reasoning-provider calls and explicitly leaves them unverified. The normal smoke test does **not** send Telegram messages, poll/consume updates, register/delete webhooks, or contact optional Gmail/GitHub integrations. If it finds an existing webhook in polling mode, it reports the conflict without changing it. Stop the other deployment or intentionally choose the correct mode before continuing. It checks whether the owner ID accidentally equals the bot ID, but cannot establish that a configured numeric ID belongs to you. TTS and conversational function calls are outside the connectivity check.
 
 After smoke checks pass, complete this manual check:
 
@@ -136,12 +136,35 @@ Commands:
 | Command          | Behavior                                                                                 |
 | ---------------- | ---------------------------------------------------------------------------------------- |
 | `/start`         | Save owner preferences and initialize the private chat                                   |
+| `/new`           | Close the active session and immediately open a fresh one |
+| `/end`           | Close the active session |
+| `/session`       | Show the active session ID and start time |
 | `/help`          | Explain available commands                                                               |
 | `/status`        | Show source availability, synchronization timestamps, health and next scheduled briefing |
 | `/brief`         | Queue a briefing through the same serialized pipeline as the schedule                    |
 | `/connect_gmail` | Issue a one-time Gmail authorization link when Gmail is enabled                          |
 
 Ordinary text goes to the conversational assistant. Examples: “What failed in my repositories?”, “Which emails are unread?”, “What is the latest deployment status?” Unauthorized users and group chats are rejected before AI or integrations are invoked. Tools independently enforce the same authorization.
+
+## Reasoning and session memory
+
+| Reasoning provider | Required settings | Model selection |
+| --- | --- | --- |
+| OpenAI (default) | `OPENAI_API_KEY`, `OPENAI_MODEL` | Select a Responses model with function calling and strict JSON schemas, such as `gpt-4.1-mini`. Custom deployment IDs negotiate features on the request. |
+| Groq | `LLM_PROVIDER=groq`, `GROQ_API_KEY`, `GROQ_MODEL` | `openai/gpt-oss-20b` and `openai/gpt-oss-120b` support both Phase 1 workloads. The adapter checks model-specific tool and strict-schema support. |
+| Ollama | `LLM_PROVIDER=local`, `LOCAL_LLM_MODEL` | Install a local tool-capable chat model, for example with `ollama pull qwen3:8b`. Set `LOCAL_LLM_BASE_URL` to your own Ollama server (default `http://localhost:11434`). Chief checks `/api/show` before sending messages to `/api/chat`. |
+
+Configure one reasoning destination. Requests stay on that provider when it fails. OpenAI speech remains optional with every reasoning provider. Review the current [Groq supported models](https://console.groq.com/docs/structured-outputs) and [Ollama chat API](https://docs.ollama.com/api/chat) when selecting a model.
+
+`LLM_TIMEOUT_MS` bounds one assistant turn (default 90000) and individual provider requests. `LLM_MAX_TOOL_ROUNDS` allows four tool rounds by default, with at most two calls per round and a final text response. `LLM_MAX_OUTPUT_TOKENS` defaults to 2000 for chat and `LLM_BRIEFING_OUTPUT_TOKENS` to 6000 for structured reports.
+
+Chief stores one active Telegram conversation per owner, with ordered messages in a separate collection. Conversations stay active until closed. Each turn reads a bounded recent window and can advance the rolling summary by one bounded batch. A failed summary keeps the previous checkpoint. `MEMORY_CONTEXT_CHARS` (default 32000) budgets dynamic message content, including tool results. System instructions, model-specific protocol overhead, tool definitions and opaque reasoning state are additional. Token usage varies by model and language.
+
+**Upgrading an existing installation.** Stop the previous process and back up MongoDB. Start Chief against the same MongoDB and Redis databases using the same owner ID and queue prefix. Startup initializes the collections and indexes. Send `/session` in the owner's private chat to import the legacy history. The first chat message, `/new` or `/end` also triggers the import. Each old array position has a stable import key, so an interrupted copy can resume. Chief records completion on the preference document and preserves the original array. Imported timestamps reflect import time because the old array lacked timestamps.
+
+Original messages persist by default. A positive `MESSAGE_RETENTION_DAYS` sets a MongoDB TTL expiry on newly inserted or imported messages. Changes apply prospectively. Summaries, session metadata and the preserved legacy array have independent lifetimes and remain after message expiry. Expired messages also lose their transport deduplication keys.
+
+**Manual recovery check.** Send `/start`, then ask Chief to remember a synthetic project name. Record the ID from `/session`, restart the backend, and check the same ID and a follow-up answer. Send `/new` and confirm a different ID. Send `/end` followed by `/session` and confirm closure. Ask another question to start a new session. Use `/brief` to exercise the configured provider's structured-output path.
 
 ## OpenAI and voice setup
 
@@ -242,7 +265,7 @@ A modular monolith runs Express, Telegraf and BullMQ workers in one process:
 | `src/bot`                                   | Owner authorization, commands and conversational routing                          |
 | `src/models`, `src/events`                  | MongoDB schemas, indexes, durable events and demo provider                        |
 | `src/integrations`                          | Gmail OAuth/history, GitHub webhooks/API, HTTP monitoring and source status       |
-| `src/ai`                                    | Responses generation, JSON validation, bounded conversation, TTS, read-only tools |
+| `src/ai`                                    | Provider adapters, structured briefings, TTS, read-only tools |
 | `src/scheduling`                            | Stable schedulers, serial workers, persistent briefing lifecycle                  |
 | `src/delivery`                              | Provider interface, Telegram adapter, per-channel/per-part delivery ledger        |
 | `tests`                                     | Mocked API tests and opt-in actual MongoDB/Redis integration tests                |
@@ -259,7 +282,7 @@ A completed text report is the **acknowledgement boundary**. Each Telegram-sized
 
 There is an unavoidable at-least-once delivery gap: Telegram can accept a message and the process can crash before MongoDB records the returned message ID. Telegram offers no application idempotency key for `sendMessage`/`sendVoice`; retrying an unconfirmed attempt may duplicate that part. BullMQ locks/global concurrency prevent normal overlap but cannot provide exactly-once external delivery after lock loss, network partitions or process stalls. Prefer a single application replica for v1. Confirmed parts are never intentionally resent.
 
-Unreported events do not expire. Acknowledged events expire `EVENT_RETENTION_DAYS` after delivery; webhook receipts expire after 90 days. Briefing and delivery records remain for audit/recovery, and conversation history is bounded to 12 messages (2,000 characters each). Backups must cover MongoDB, Redis persistence, and encryption secrets. Retention of raw event keys/receipts is finite, so very old replayed deliveries can be treated as new after their deduplication records expire. Persistent reports contain private source text; protect database access/backups. No raw SDK errors, email bodies, authorization headers, OAuth codes, or tokens are logged.
+Unreported events do not expire. Acknowledged events expire `EVENT_RETENTION_DAYS` after delivery; webhook receipts expire after 90 days. Briefing and delivery records remain for audit/recovery, and original conversation messages follow the message retention setting below. Backups must cover MongoDB, Redis persistence, and encryption secrets. Retention of raw event keys/receipts is finite, so very old replayed deliveries can be treated as new after their deduplication records expire. Persistent reports contain private source text; protect database access/backups. No raw SDK errors, email bodies, authorization headers, OAuth codes, or tokens are logged.
 
 ## Conversational tools
 
@@ -272,7 +295,7 @@ Only these functions are registered:
 - `get_application_status`
 - `get_recent_deployments`
 
-Each has strict Zod input validation, its own owner/private-chat check, configured resource restrictions, bounded results and sanitized failures. Tool names cannot map to arbitrary functions or URLs. There are no write, shell, restart or delete tools. Model turns and tool calls are bounded, stored history is bounded, the latest delivered briefing contributes at most 12,000 characters of historical context for follow-up questions, and a Redis lease serializes owner conversations. Responses use `store: false`; encrypted reasoning items are carried only within the active function-call loop. Private text/tool results are still sent to OpenAI for processing. Provider-side data handling is governed by your OpenAI account settings.
+Each has strict Zod input validation, its own owner/private-chat check, configured resource restrictions, bounded results and sanitized failures. Tool names cannot map to arbitrary functions or URLs. There are no write, shell, restart or delete tools. The selected provider processes conversation context and bounded tool results. The OpenAI adapter sets `store: false` and keeps encrypted reasoning items in memory only for the current tool exchange.
 
 ## Production
 

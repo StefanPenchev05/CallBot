@@ -43,7 +43,9 @@ async function main() {
   const env = parseEnv(process.env);
   await connectDatabase(env.MONGODB_URI);
   await Promise.all([
-    Preference.init(), Conversation.init(), StoredMessage.init(),
+    Preference.init(),
+    Conversation.init(),
+    StoredMessage.init(),
     Event.init(),
     Briefing.init(),
     Delivery.init(),
@@ -56,7 +58,7 @@ async function main() {
   const queues = createQueues(redis, env.QUEUE_PREFIX);
   const events = new EventRepository();
   const provider = createProvider(env);
-  const sessions=new SessionService(env,redis);
+  const sessions = new SessionService(env, redis);
   if (env.ENABLE_MOCK_EVENTS) await seedMockEvents(events);
   const github = env.ENABLE_GITHUB
     ? new GitHubClient(env.GITHUB_TOKEN!, env.GITHUB_REPOSITORIES)
@@ -68,7 +70,10 @@ async function main() {
     statuses: () => sourceStatuses(env),
   });
   const assistant = new AssistantService(
-    provider, env, new ToolExecutor(registry, env.TELEGRAM_OWNER_ID), sessions,
+    provider,
+    env,
+    new ToolExecutor(registry, env.TELEGRAM_OWNER_ID),
+    sessions,
   );
   const bot = createBot(env, {
     status: async () => {
@@ -83,7 +88,7 @@ async function main() {
       await queues.briefing.add('manual-briefing', {}, { jobId: `telegram-${updateId}` });
     },
     chat: (text, actor, id) => assistant.respond(text, actor, String(id)),
-    session:(cmd,actor,id)=>sessions.command(cmd,actor,id),
+    session: (cmd, actor, id) => sessions.command(cmd, actor, id),
     gmailLink: oauth ? () => oauth.authorizationLink() : undefined,
   });
   const delivery = new DeliveryService(

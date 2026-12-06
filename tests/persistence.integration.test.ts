@@ -27,17 +27,26 @@ import { GmailOAuth } from '../src/integrations/gmail/gmail.oauth.js';
 import { AssistantService } from '../src/ai/assistant.service.js';
 import { ToolExecutor } from '../src/ai/tools/tool.executor.js';
 import { createToolRegistry } from '../src/ai/tools/tool.registry.js';
-import {OpenAIProvider} from '../src/ai/providers/openai.provider.js';
-import {append} from '../src/conversation/message.repository.js';
-import {SessionService} from '../src/conversation/session.service.js';
-import {Conversation} from '../src/models/Conversation.model.js';
-import {StoredMessage} from '../src/models/Message.model.js';
+import { OpenAIProvider } from '../src/ai/providers/openai.provider.js';
+import { append } from '../src/conversation/message.repository.js';
+import { SessionService } from '../src/conversation/session.service.js';
+import { Conversation } from '../src/models/Conversation.model.js';
+import { StoredMessage } from '../src/models/Message.model.js';
 import type OpenAI from 'openai';
 import { Telegram } from 'telegraf';
 import type { Update } from 'telegraf/types';
 import { createBot } from '../src/bot/telegram.bot.js';
 const enabled = process.env.RUN_INTEGRATION_TESTS === 'true';
-const models = [Conversation,StoredMessage,Event, Briefing, Delivery, Integration, Preference, WebhookReceipt];
+const models = [
+  Conversation,
+  StoredMessage,
+  Event,
+  Briefing,
+  Delivery,
+  Integration,
+  Preference,
+  WebhookReceipt,
+];
 const mongoUri = process.env.TEST_MONGODB_URI ?? 'mongodb://127.0.0.1:27018/callbot_test';
 const redisUrl = process.env.TEST_REDIS_URL ?? 'redis://127.0.0.1:6380';
 const env = parseEnv({
@@ -82,7 +91,7 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
       .spyOn(Telegram.prototype, 'callApi')
       .mockResolvedValue({ message_id: 1 } as never);
     const services = {
-      session:vi.fn(async ()=>'Active session'),
+      session: vi.fn(async () => 'Active session'),
       status: vi.fn(async () => 'Sources unknown'),
       brief: vi.fn(async () => {}),
       chat: vi.fn(async () => 'Answer'),
@@ -120,12 +129,24 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
       expect(services.brief).toHaveBeenCalledExactlyOnceWith(2);
       await bot.handleUpdate(update('/status', 123, 3));
       expect(services.status).toHaveBeenCalledOnce();
+      for (const command of ['new', 'end', 'session']) {
+        await bot.handleUpdate(update('/' + command, 123, 7));
+        expect(services.session).toHaveBeenCalledWith(
+          command,
+          { userId: 123, chatId: 123, chatType: 'private' },
+          7,
+        );
+      }
       await bot.handleUpdate(update('Explain the issue', 123, 4));
-      expect(services.chat).toHaveBeenCalledWith('Explain the issue', {
-        userId: 123,
-        chatId: 123,
-        chatType: 'private',
-      },4);
+      expect(services.chat).toHaveBeenCalledWith(
+        'Explain the issue',
+        {
+          userId: 123,
+          chatId: 123,
+          chatType: 'private',
+        },
+        4,
+      );
     } finally {
       api.mockRestore();
     }
@@ -630,8 +651,15 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
         output_text: 'No monitoring is configured; health is unknown.',
       });
     const assistant = new AssistantService(
-      new OpenAIProvider({responses:{create}} as unknown as OpenAI,'gpt-4.1-mini',90000,2000),
-      env,new ToolExecutor(registry,123),new SessionService(env,redis),
+      new OpenAIProvider(
+        { responses: { create } } as unknown as OpenAI,
+        'gpt-4.1-mini',
+        90000,
+        2000,
+      ),
+      env,
+      new ToolExecutor(registry, 123),
+      new SessionService(env, redis),
     );
     expect(
       await assistant.respond('How are my apps?', {
@@ -645,56 +673,98 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
     expect(JSON.stringify(create.mock.calls[1]?.[0].input)).toContain('function_call_output');
     expect((await Preference.findOne().lean())?.history).toHaveLength(12);
   });
-  it('recovers interrupted migration, resumes durable turns and serializes conflicting updates', async()=>{
-    const actor={userId:123,chatId:123,chatType:'private'};
-    const pref=await Preference.create({ownerId:123,chatId:123,timezone:'UTC',history:[{role:'user',content:'synthetic legacy one'},{role:'assistant',content:'synthetic legacy two'}]});
-    const sessions=new SessionService(env,redis);
-    const session=await sessions.resume();
-    const scope={ownerId:123,conversationId:session._id};
-    await append(scope,'user','synthetic legacy one','legacy:'+pref._id+':0',0);
-    let release!:()=>void;
-    let entered!:()=>void;
-    const started=new Promise<void>(r=>entered=r);
-    const gate=new Promise<void>(r=>release=r);
-    const generate=vi.fn(async()=>{entered();await gate;return {role:'assistant' as const,content:'persisted reply'}});
-    const provider={model:'fixture',generate,capabilities:async()=>({tools:true,structured:true})};
-    const assistant=new AssistantService(provider,env,new ToolExecutor(new Map(),123),sessions);
-    const first=assistant.respond('test turn',actor,'10');
+  it('recovers interrupted migration, resumes durable turns and serializes conflicting updates', async () => {
+    const actor = { userId: 123, chatId: 123, chatType: 'private' };
+    const pref = await Preference.create({
+      ownerId: 123,
+      chatId: 123,
+      timezone: 'UTC',
+      history: [
+        { role: 'user', content: 'synthetic legacy one' },
+        { role: 'assistant', content: 'synthetic legacy two' },
+      ],
+    });
+    const sessions = new SessionService(env, redis);
+    const session = await sessions.resume();
+    const scope = { ownerId: 123, conversationId: session._id };
+    await append(scope, 'user', 'synthetic legacy one', 'legacy:' + pref._id + ':0', 0);
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((r) => (entered = r));
+    const gate = new Promise<void>((r) => (release = r));
+    const generate = vi.fn(async () => {
+      entered();
+      await gate;
+      return { role: 'assistant' as const, content: 'persisted reply' };
+    });
+    const provider = {
+      model: 'fixture',
+      generate,
+      capabilities: async () => ({ tools: true, structured: true }),
+    };
+    const assistant = new AssistantService(
+      provider,
+      env,
+      new ToolExecutor(new Map(), 123),
+      sessions,
+    );
+    const first = assistant.respond('test turn', actor, '10');
     await started;
-    try{
-      expect(await assistant.respond('test turn',actor,'10')).toContain('previous request');
-      expect(await sessions.command('end',actor,11)).toContain('previous request');
-    }finally{release();}
+    try {
+      expect(await assistant.respond('test turn', actor, '10')).toContain('previous request');
+      expect(await sessions.command('end', actor, 11)).toContain('previous request');
+    } finally {
+      release();
+    }
     expect(await first).toBe('persisted reply');
-    const restored=new SessionService(env,redis);
+    const restored = new SessionService(env, redis);
     expect((await restored.active())?._id).toBe(session._id);
-    const again=new AssistantService(provider,env,new ToolExecutor(new Map(),123),restored);
-    expect(await again.respond('test turn',actor,'10')).toBe('persisted reply');
+    const again = new AssistantService(provider, env, new ToolExecutor(new Map(), 123), restored);
+    expect(await again.respond('test turn', actor, '10')).toBe('persisted reply');
     expect(generate).toHaveBeenCalledOnce();
-    expect((await StoredMessage.find(scope).sort({sequence:1})).map(m=>m.content)).toEqual(['synthetic legacy one','synthetic legacy two','test turn','persisted reply']);
+    expect((await StoredMessage.find(scope).sort({ sequence: 1 })).map((m) => m.content)).toEqual([
+      'synthetic legacy one',
+      'synthetic legacy two',
+      'test turn',
+      'persisted reply',
+    ]);
     expect((await Preference.findById(pref._id))?.history).toHaveLength(2);
-    await expect(restored.command('end',{...actor,userId:2},11)).rejects.toThrow();
-    expect(await restored.command('new',actor,11)).toContain('fresh');
-    const next=await restored.active();
+    await expect(restored.command('end', { ...actor, userId: 2 }, 11)).rejects.toThrow();
+    expect(await restored.command('new', actor, 11)).toContain('fresh');
+    const next = await restored.active();
     expect(next?._id).not.toBe(session._id);
-    expect(await restored.command('new',actor,11)).toContain('already handled');
+    expect(await restored.command('new', actor, 11)).toContain('already handled');
     expect((await restored.active())?._id).toBe(next?._id);
-    expect(await restored.command('end',actor,12)).toContain('closed');
-    expect(await restored.command('session',actor,13)).toContain('No active');
-    expect(await again.respond('fresh turn',actor,'14')).toBe('persisted reply');
-    expect(await Conversation.countDocuments({ownerId:123,status:'active'})).toBe(1);
-    expect(await Conversation.countDocuments({ownerId:123,status:'closed'})).toBe(2);
+    expect(await restored.command('end', actor, 12)).toContain('closed');
+    expect(await restored.command('session', actor, 13)).toContain('No active');
+    expect(await again.respond('fresh turn', actor, '14')).toBe('persisted reply');
+    expect(await Conversation.countDocuments({ ownerId: 123, status: 'active' })).toBe(1);
+    expect(await Conversation.countDocuments({ ownerId: 123, status: 'closed' })).toBe(2);
   });
-  it('replays an interrupted session transition and isolates owner records',async()=>{
-    await Preference.create({ownerId:123,chatId:123,timezone:'UTC',historyMigrated:true,pendingSession:{messageId:20,previous:'old-session',next:'new-session'}});
-    await Conversation.create({_id:'old-session',ownerId:123,status:'closed'});
-    await Conversation.create({ownerId:124});
-    const sessions=new SessionService(env,redis);
-    expect(await sessions.command('session',{userId:123,chatId:123,chatType:'private'},21)).toContain('new-session');
-    await expect(Conversation.create({ownerId:123,status:'active'})).rejects.toMatchObject({code:11000});
-    await expect(sessions.locked({userId:123,chatId:123,chatType:'private'},async()=>{throw new Error('test failure')})).rejects.toThrow('test failure');
+  it('replays an interrupted session transition and isolates owner records', async () => {
+    await Preference.create({
+      ownerId: 123,
+      chatId: 123,
+      timezone: 'UTC',
+      historyMigrated: true,
+      pendingSession: { messageId: 20, previous: 'old-session', next: 'new-session' },
+    });
+    await Conversation.create({ _id: 'old-session', ownerId: 123, status: 'closed' });
+    await Conversation.create({ ownerId: 124 });
+    const sessions = new SessionService(env, redis);
+    expect(
+      await sessions.command('session', { userId: 123, chatId: 123, chatType: 'private' }, 21),
+    ).toContain('new-session');
+    await expect(Conversation.create({ ownerId: 123, status: 'active' })).rejects.toMatchObject({
+      code: 11000,
+    });
+    await expect(
+      sessions.locked({ userId: 123, chatId: 123, chatType: 'private' }, async () => {
+        throw new Error('test failure');
+      }),
+    ).rejects.toThrow('test failure');
     expect(await redis.exists('callbot:conversation:123')).toBe(0);
-    expect(await Conversation.countDocuments({ownerId:124,status:'active'})).toBe(1);
+    expect(await Conversation.countDocuments({ ownerId: 124, status: 'active' })).toBe(1);
   });
   it('upserts schedulers idempotently and serializes jobs across two workers', async () => {
     const name = `callbot-test-${randomUUID()}`;

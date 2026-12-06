@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import type {LlmProvider} from '../src/ai/providers/llm.types.js';
+import type { LlmProvider } from '../src/ai/providers/llm.types.js';
 import { BriefingService } from '../src/ai/briefing.service.js';
 import { validateBriefing, type BriefingContent } from '../src/ai/briefing.schema.js';
 import { processBriefing, type BriefingDependencies } from '../src/scheduling/briefing.worker.js';
@@ -76,10 +76,8 @@ describe('briefing pipeline', () => {
     expect(validateBriefing(content, [event])).toEqual(content);
   });
   it('retries malformed structured outputs and fails safely after two attempts', async () => {
-    const create = vi.fn().mockResolvedValue({role:'assistant',content:'{}'});
-    const service = new BriefingService(
-      {generate:create} as unknown as LlmProvider,
-    );
+    const create = vi.fn().mockResolvedValue({ role: 'assistant', content: '{}' });
+    const service = new BriefingService({ generate: create } as unknown as LlmProvider);
     await expect(service.generate([event], [])).rejects.toThrow('INVALID_AI_BRIEFING');
     expect(create).toHaveBeenCalledTimes(2);
   });

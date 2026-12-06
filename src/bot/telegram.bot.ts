@@ -5,12 +5,12 @@ import { ownerAuth, type Actor } from './middleware/owner-auth.middleware.js';
 import { Preference } from '../models/Preference.model.js';
 import { logger } from '../utils/logger.js';
 import { splitText } from '../delivery/telegram.delivery.js';
-import { errorInfo } from '../utils/errors.js';
+import { AppError, errorInfo } from '../utils/errors.js';
 export interface BotServices {
   status(): Promise<string>;
   brief(updateId: number): Promise<void>;
-  session(cmd: Command,actor: Actor,id:number):Promise<string>;
-  chat(text: string, actor: Actor,id:number): Promise<string>;
+  session(cmd: Command, actor: Actor, id: number): Promise<string>;
+  chat(text: string, actor: Actor, id: number): Promise<string>;
   gmailLink?(): Promise<string>;
 }
 const HELP =
@@ -49,21 +49,42 @@ export function createBot(env: Env, services: BotServices) {
       link_preview_options: { is_disabled: true },
     });
   });
-  for(const command of ['new','end','session'] as const){
-    bot.command(command,async ctx=>ctx.reply(await services.session(command,{userId:ctx.from.id,chatId:ctx.chat.id,chatType:ctx.chat.type},ctx.message.message_id)));
+  for (const command of ['new', 'end', 'session'] as const) {
+    bot.command(command, async (ctx) =>
+      ctx.reply(
+        await services.session(
+          command,
+          { userId: ctx.from.id, chatId: ctx.chat.id, chatType: ctx.chat.type },
+          ctx.message.message_id,
+        ),
+      ),
+    );
   }
   bot.on('text', async (ctx) => {
-    const answer = await services.chat(ctx.message.text.slice(0, 8000), {
-      userId: ctx.from.id,
-      chatId: ctx.chat.id,
-      chatType: ctx.chat.type,
-    },ctx.message.message_id);
+    const answer = await services.chat(
+      ctx.message.text.slice(0, 8000),
+      {
+        userId: ctx.from.id,
+        chatId: ctx.chat.id,
+        chatType: ctx.chat.type,
+      },
+      ctx.message.message_id,
+    );
     await ctx.reply(answer.slice(0, 4000));
   });
   bot.catch(async (error, ctx) => {
     logger.error({ error: errorInfo(error), component: 'telegram' }, 'Telegram request failed');
     try {
-      await ctx.reply('That request could not be completed. Please try again shortly.');
+      const issue = error instanceof AppError ? error.code : undefined;
+      const message =
+        issue === 'LLM_TOOLS_UNSUPPORTED'
+          ? 'The selected reasoning model does not support the required conversation tools.'
+          : issue === 'LLM_MODEL_OR_REQUEST_UNSUPPORTED'
+            ? 'The configured provider rejected the model or the requested feature. Check your reasoning configuration.'
+            : issue === 'LLM_LOCAL_MODEL_REQUIRED'
+              ? 'Choose an installed local Ollama chat model with tool support.'
+              : 'That request could not be completed. Please try again shortly.';
+      await ctx.reply(message);
     } catch (replyError) {
       logger.warn({ error: errorInfo(replyError) }, 'Could not send error response');
     }

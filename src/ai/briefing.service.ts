@@ -12,23 +12,38 @@ export class BriefingService {
   ) {}
   async generate(events: AssistantEvent[], sources: SourceStatus[]): Promise<BriefingContent> {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await this.provider.generate({
-        maxTokens: this.maxTokens,
-        instructions: `${DATA_BOUNDARY} Produce a factual briefing and concise spoken version. Every supplied event ID must appear in a section with its original source. Include no other event IDs. Prioritize failures and action items. Label synthetic demo events explicitly. State source availability and monitoring observations exactly as supplied. Do not infer health from absent events. ${attempt ? 'The previous output failed validation. Include every event and obey the schema.' : ''}`,
-        messages: [{role:'user', content:JSON.stringify({
-          events: events.map(({ id, source, title, description, priority, occurredAt, type }) => ({
-            id,
-            source,
-            title,
-            description,
-            priority,
-            occurredAt,
-            type,
-          })),
-          sourceStatus: sources,
-        })}],
-        format: {name:'briefing',schema:z.toJSONSchema(briefingSchema)},
-      });
+      let response;
+      try {
+        response = await this.provider.generate({
+          maxTokens: this.maxTokens,
+          instructions: `${DATA_BOUNDARY} Produce a factual briefing and concise spoken version. Every supplied event ID must appear in a section with its original source. Include no other event IDs. Prioritize failures and action items. Label synthetic demo events explicitly. State source availability and monitoring observations exactly as supplied. Do not infer health from absent events. ${attempt ? 'The previous output failed validation. Include every event and obey the schema.' : ''}`,
+          messages: [
+            {
+              role: 'user',
+              content: JSON.stringify({
+                events: events.map(
+                  ({ id, source, title, description, priority, occurredAt, type }) => ({
+                    id,
+                    source,
+                    title,
+                    description,
+                    priority,
+                    occurredAt,
+                    type,
+                  }),
+                ),
+                sourceStatus: sources,
+              }),
+            },
+          ],
+          format: { name: 'briefing', schema: z.toJSONSchema(briefingSchema) },
+        });
+      } catch (error) {
+        if (!(error instanceof AppError) || !['LLM_INCOMPLETE', 'LLM_EMPTY'].includes(error.code))
+          throw error;
+        if (attempt === 1) throw new AppError('INVALID_AI_BRIEFING');
+        continue;
+      }
       try {
         return validateBriefing(JSON.parse(response.content) as unknown, events);
       } catch {

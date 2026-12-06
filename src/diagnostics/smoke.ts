@@ -98,7 +98,7 @@ export async function probeTelegram(env: Env) {
 
 export async function probeReasoning(env: Env) {
   const now = new Date();
-  await new BriefingService(createProvider(env),env.LLM_BRIEFING_OUTPUT_TOKENS).generate(
+  await new BriefingService(createProvider(env), env.LLM_BRIEFING_OUTPUT_TOKENS).generate(
     [
       {
         id: 'smoke-event',
