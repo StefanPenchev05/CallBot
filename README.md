@@ -1,6 +1,6 @@
 # Chief (CallBot)
 
-A private, single-owner Telegram assistant that summarizes persisted Gmail, GitHub and application-health events with your selected reasoning provider. It sends text briefings, optionally adds an AI-generated voice message, and answers follow-up questions through six read-only tools.
+Chief is your personal ChatGPT Dot. CallBot connects Telegram, speech processing, operational storage and delivery jobs to Chief. Dot owns personal context, reasoning and connected-app decisions. The default configuration runs with the Dot bridge disconnected until the owner sets up the private plugin. [Dot setup and feasibility results](docs/dot.md)
 
 ## Two-way voice
 
@@ -8,13 +8,13 @@ Chief can receive Telegram voice notes and audio files and answer with speech in
 
 ## Quick start
 
-Requires Node.js 22.13+ (Node 24 also works), npm, and Docker Compose. No external credentials are needed for unit tests. Running the bot requires a Telegram bot token and a configured reasoning provider.
+Requires Node.js 22.13+ (Node 24 also works), npm, and Docker Compose. No external credentials are needed for unit tests. Running Telegram requires a bot token and an owner ID. Answering through Chief additionally requires an authorized Dot subscription.
 
 ```bash
 cd /Users/stefanpenchev/Documents/CallBot
 npm ci
 test -e .env || (umask 077; cp .env.example .env)
-# Fill TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID and the settings for your reasoning provider.
+# Fill TELEGRAM_BOT_TOKEN, TELEGRAM_OWNER_ID and follow docs/dot.md to connect Chief.
 docker compose up -d --wait
 npm run smoke
 npm run dev
@@ -22,7 +22,7 @@ npm run dev
 
 MongoDB is on `127.0.0.1:27018`, Redis on `127.0.0.1:6380`. These development services bind only to loopback and use persistent named volumes. Override `MONGO_PORT` / `REDIS_PORT` if needed, and update the application URIs accordingly. MongoDB needs sufficient free disk space to create indexes; a passing ping alone does not establish that writes can succeed.
 
-Send `/start` to the bot in a **private chat**, then `/brief`. Set `ENABLE_MOCK_EVENTS=true` for an initial demo before connecting sources. It inserts one stable, explicitly synthetic event into MongoDB; repeated restarts do not create more demo events. Demo mode uses your configured reasoning provider and Telegram; it does not mock them or establish that their credentials work. Disable the flag when ready for real data.
+Send `/start` to the bot in a **private chat**, then follow the Dot acceptance steps in the guide above. For an explicit standalone adapter demo, set `ASSISTANT_MODE=explicit-fallback` and configure its credentials. Set `ENABLE_MOCK_EVENTS=true` for an initial demo before connecting sources. It inserts one stable, explicitly synthetic event into MongoDB; repeated restarts do not create more demo events. Demo mode uses your configured reasoning provider and Telegram; it does not mock them or establish that their credentials work. Disable the flag when ready for real data.
 
 ```bash
 npm run build
@@ -35,7 +35,7 @@ npm start
 
 ## Development preflight and first real delivery
 
-Start with just Telegram and OpenAI: leave `ENABLE_GMAIL=false`, `ENABLE_GITHUB=false`, `ENABLE_VOICE_BRIEFINGS=false`, and `MONITORED_APPLICATIONS=[]`. No Google credentials, GitHub token, encryption key or TTS configuration is required in this mode. MongoDB and Redis are still mandatory local dependencies.
+For the standalone provider preflight, select `ASSISTANT_MODE=explicit-fallback` and start with Telegram and OpenAI: leave `ENABLE_GMAIL=false`, `ENABLE_GITHUB=false`, `ENABLE_VOICE_BRIEFINGS=false`, and `MONITORED_APPLICATIONS=[]`. No Google credentials, GitHub token, encryption key or TTS configuration is required in this mode. MongoDB and Redis are still mandatory local dependencies.
 
 Run from the repository directory:
 
@@ -145,16 +145,18 @@ Commands:
 | `/session`       | Show the active session ID and start time |
 | `/help`          | Explain available commands                                                               |
 | `/status`        | Show source availability, synchronization timestamps, health and next scheduled briefing |
-| `/brief`         | Queue a briefing through the same serialized pipeline as the schedule                    |
+| `/brief`         | Ask Chief for a briefing, or queue a standalone briefing in explicit fallback mode                    |
 | `/connect_gmail` | Issue a one-time Gmail authorization link when Gmail is enabled                          |
 
 Ordinary text goes to the conversational assistant. Examples: “What failed in my repositories?”, “Which emails are unread?”, “What is the latest deployment status?” Unauthorized users and group chats are rejected before AI or integrations are invoked. Tools independently enforce the same authorization.
 
 ## Reasoning and session memory
 
+The following adapters and their tool and summary settings apply when the operator selects `ASSISTANT_MODE=explicit-fallback`. In Dot mode, the Responses API and local tool loop stay inactive.
+
 | Reasoning provider | Required settings | Model selection |
 | --- | --- | --- |
-| OpenAI (default) | `OPENAI_API_KEY`, `OPENAI_MODEL` | Select a Responses model with function calling and strict JSON schemas, such as `gpt-4.1-mini`. Custom deployment IDs negotiate features on the request. |
+| OpenAI (fallback adapter default) | `OPENAI_API_KEY`, `OPENAI_MODEL` | Select a Responses model with function calling and strict JSON schemas, such as `gpt-4.1-mini`. Custom deployment IDs negotiate features on the request. |
 | Groq | `LLM_PROVIDER=groq`, `GROQ_API_KEY`, `GROQ_MODEL` | `openai/gpt-oss-20b` and `openai/gpt-oss-120b` support both Phase 1 workloads. The adapter checks model-specific tool and strict-schema support. |
 | Ollama | `LLM_PROVIDER=local`, `LOCAL_LLM_MODEL` | Install a local tool-capable chat model, for example with `ollama pull qwen3:8b`. Set `LOCAL_LLM_BASE_URL` to your own Ollama server (default `http://localhost:11434`). Chief checks `/api/show` before sending messages to `/api/chat`. |
 
@@ -237,7 +239,7 @@ Requests are restricted to these configured URLs. All resolved IP addresses must
 
 ## First automatic briefing and scheduler inspection
 
-`BRIEFING_INTERVAL_HOURS=8` is the default. The backend registers the scheduler on startup and Redis persists it. `/start` is required once to authorize the destination; it does not create a separate scheduler. `/status` shows the next scheduled time in `USER_TIMEZONE`, the interval and whether the queue is paused. You can also inspect it locally:
+The standalone schedule described here produces briefings only in explicit fallback mode. `BRIEFING_INTERVAL_HOURS=8` is its default. The backend registers the scheduler on startup and Redis persists it. `/start` is required once to authorize the destination; it does not create a separate scheduler. `/status` shows the next scheduled time in `USER_TIMEZONE`, the interval and whether the queue is paused. You can also inspect it locally:
 
 ```bash
 npm run schedule -- --status

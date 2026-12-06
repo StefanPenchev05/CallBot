@@ -18,7 +18,7 @@ export interface BotServices {
   gmailLink?(): Promise<string>;
 }
 const HELP =
-  'Chief — your private assistant\n/new — start a fresh session\n/end — close the session\n/session — show session status\n/start — initialize\n/brief — request a briefing\n/status — sources, monitoring and next automatic briefing\n/help — commands\n/connect_gmail — authorize your configured Gmail account\nAsk a question in plain text. Tools are read-only. Voice briefings use an AI-generated voice.';
+  'CallBot — Telegram for Chief\n/new — start a fresh session\n/end — close the session\n/session — show session status\n/start — initialize\n/brief — request a briefing\n/status — sources, monitoring and next automatic briefing\n/help — commands\n/connect_gmail — authorize your configured Gmail account\nAsk a question in plain text. Voice briefings use an AI-generated voice.';
 export function createBot(env: Env, services: BotServices) {
   const bot = new Telegraf(env.TELEGRAM_BOT_TOKEN, { handlerTimeout: env.LLM_TIMEOUT_MS + 30000 });
   const help = services.turn

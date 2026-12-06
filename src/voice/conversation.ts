@@ -1,18 +1,18 @@
 import { voiceState } from './diagnostics.js';
 import { randomUUID } from 'node:crypto';
 import { Queue, Worker, type ConnectionOptions } from 'bullmq';
-import { Input, type Telegram } from 'telegraf';
+import type { VoiceTransport } from './transport.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Preference } from '../models/Preference.model.js';
 import { VoiceJob } from '../models/VoiceJob.model.js';
 import { StoredMessage } from '../models/Message.model.js';
 import { assertOwner, type Actor } from '../bot/middleware/owner-auth.middleware.js';
-import type {TurnResponder} from '../dot/contracts.js';
+import type { TurnResponder } from '../dot/contracts.js';
 import type { SessionService } from '../conversation/session.service.js';
 import type { Env } from '../config/env.js';
 import type { Recognition, Synthesis } from './speech.js';
 import { spokenCommand, spokenParts } from './speech.js';
-import { cleanup, download, decode } from './audio.js';
+import { cleanup, decode } from './audio.js';
 import { withAbort } from '../utils/async.js';
 import { AppError } from '../utils/errors.js';
 import { logger } from '../utils/logger.js';
@@ -36,7 +36,7 @@ export class VoiceConversation {
     private speech: Recognition & Synthesis,
     private assistant: TurnResponder,
     private sessions: SessionService,
-    private telegram: Telegram,
+    private transport: VoiceTransport,
     connection: ConnectionOptions,
   ) {
     this.queue = new Queue('callbot-voice', {
@@ -215,15 +215,9 @@ export class VoiceConversation {
           let text = savedUser?.content ?? job.text ?? job.transcript;
           if (!text && job.fileId) {
             await VoiceJob.updateOne(live, { $set: { state: 'downloading' } });
-            void this.telegram.sendChatAction(ownerId, 'typing').catch(() => {});
+            void this.transport.activity(ownerId).catch(() => {});
             const start = Date.now();
-            const url = await withAbort(() => this.telegram.getFileLink(job.fileId!), signal);
-            const bytes = await download(
-              url,
-              this.env.TELEGRAM_BOT_TOKEN,
-              this.env.VOICE_MAX_INPUT_BYTES,
-              signal,
-            );
+            const bytes = await this.transport.receive(job.fileId, signal);
             await VoiceJob.updateOne(live, {
               $set: { state: 'transcribing', downloadMs: Date.now() - start },
             });
@@ -292,10 +286,7 @@ export class VoiceConversation {
             );
           }
           await check();
-          const sendText = () =>
-            this.telegram.sendMessage(ownerId, answer, {
-              link_preview_options: { is_disabled: true },
-            });
+          const sendText = () => this.transport.text(ownerId, answer, true);
           let outputProvider = job.tts;
           if (speak) {
             stage = 'synthesis';
@@ -321,9 +312,7 @@ export class VoiceConversation {
               await VoiceJob.updateOne(live, {
                 $set: { tts: result.provider, ttsMs: result.milliseconds, ttsAt: new Date() },
               });
-              await send(i, () =>
-                this.telegram.sendVoice(ownerId, Input.fromBuffer(result.audio, 'chief.mp3')),
-              );
+              await send(i, () => this.transport.audio(ownerId, result.audio));
             }
             if (includeText) await send(parts.length, sendText);
           } else await send(0, sendText);
@@ -370,7 +359,7 @@ export class VoiceConversation {
             return;
           try {
             await withAbort(
-              () => this.telegram.sendMessage(ownerId, message),
+              () => this.transport.text(ownerId, message),
               AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
             );
             if (stored)

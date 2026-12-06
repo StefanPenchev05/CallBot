@@ -1,0 +1,27 @@
+import { Input, type Telegram } from 'telegraf';
+import type { Env } from '../config/env.js';
+import { download } from './audio.js';
+import { withAbort } from '../utils/async.js';
+export interface VoiceTransport {
+  activity(owner: number): Promise<unknown>;
+  receive(file: string, signal: AbortSignal): Promise<Buffer>;
+  text(owner: number, text: string, disablePreview?: boolean): Promise<unknown>;
+  audio(owner: number, mp3: Buffer): Promise<unknown>;
+}
+export function telegramVoice(env: Env, telegram: Telegram): VoiceTransport {
+  return {
+    activity: (owner) => telegram.sendChatAction(owner, 'typing'),
+    receive: async (file, signal) =>
+      download(
+        await withAbort(() => telegram.getFileLink(file), signal),
+        env.TELEGRAM_BOT_TOKEN,
+        env.VOICE_MAX_INPUT_BYTES,
+        signal,
+      ),
+    text: (owner, text, disablePreview) =>
+      disablePreview
+        ? telegram.sendMessage(owner, text, { link_preview_options: { is_disabled: true } })
+        : telegram.sendMessage(owner, text),
+    audio: (owner, mp3) => telegram.sendVoice(owner, Input.fromBuffer(mp3, 'chief.mp3')),
+  };
+}

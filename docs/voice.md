@@ -2,7 +2,7 @@
 
 ## Choose providers
 
-Set `ENABLE_VOICE_INPUT=true` to accept owner voice notes and audio attachments. Both typed and transcribed turns use AssistantService, the same read-only tool registry and the same MongoDB session. The session has no elapsed-time limit. Reasoning uses the existing `LLM_PROVIDER`. Choose speech recognition and synthesis separately in [.env.example](../.env.example).
+Set `ENABLE_VOICE_INPUT=true` to accept owner voice notes and audio attachments. Both typed and transcribed turns use the same turn responder and MongoDB session. The speech worker receives its transport and responder independently. Dot mode uses the personal Dot bridge. Choosing `ASSISTANT_MODE=explicit-fallback` routes turns to a standalone provider for testing or independent use. The session has no elapsed-time limit. [Connecting Chief](dot.md) Choose speech recognition and synthesis separately in [.env.example](../.env.example).
 
 | Provider | Required settings and behavior |
 | --- | --- |

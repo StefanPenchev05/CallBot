@@ -1,3 +1,4 @@
+import { telegramVoice } from '../src/voice/transport.js';
 import { afterAll, beforeAll, expect, it, describe, vi } from 'vitest';
 import mongoose from 'mongoose';
 import { Redis } from 'ioredis';
@@ -83,7 +84,7 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')('mixed conversatio
       speech,
       assistant,
       sessions,
-      telegram as unknown as Telegram,
+      telegramVoice(env, telegram as unknown as Telegram),
       redis,
     );
     await Preference.create({ ownerId, chatId: ownerId, timezone: 'UTC' });
