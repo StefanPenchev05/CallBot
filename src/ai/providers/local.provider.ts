@@ -40,7 +40,7 @@ export class LocalProvider extends Provider {
     if (!res.ok) throw Object.assign(new Error(), { status: res.status });
     return (await res.json()) as unknown;
   }
-  async capabilities(signal = AbortSignal.timeout(this.timeout)) {
+  protected async describe(signal: AbortSignal) {
     const info = z
       .object({
         capabilities: z.array(z.string()),
@@ -57,7 +57,7 @@ export class LocalProvider extends Provider {
       throw new AppError('LLM_LOCAL_MODEL_REQUIRED');
     return {
       tools: info.data.capabilities.includes('tools'),
-      structured: info.data.capabilities.includes('completion'),
+      structured: info.data.capabilities.includes('completion') ? ('request' as const) : false,
     };
   }
   protected async complete(

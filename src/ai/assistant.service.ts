@@ -53,6 +53,7 @@ export class AssistantService {
           text.slice(0, 8000),
           transportId,
           this.env.MESSAGE_RETENTION_DAYS,
+          { expectedSequence: active.sequence },
         ));
       const last = await Briefing.findOne({ deliveryStatus: 'delivered' })
         .sort({ windowEnd: -1 })
@@ -83,14 +84,10 @@ export class AssistantService {
           if (!answer) throw new AppError('LLM_EMPTY');
           signal.throwIfAborted();
           return (
-            await append(
-              scope,
-              'assistant',
-              answer,
-              transportId,
-              this.env.MESSAGE_RETENTION_DAYS,
-              this.provider.model,
-            )
+            await append(scope, 'assistant', answer, transportId, this.env.MESSAGE_RETENTION_DAYS, {
+              model: this.provider.model,
+              expectedSequence: prior ? active.sequence : user.sequence,
+            })
           ).content;
         }
         if (!tools || response.calls.length > 2) throw new AppError('TOOL_BUDGET_EXCEEDED');

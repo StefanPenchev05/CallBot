@@ -59,7 +59,7 @@ export class SessionService {
       const pref = await this.recover(ownerId);
       if (!pref) return 'Please send /start first.';
       if (!pref.historyMigrated) {
-        if (pref.history.length) {
+        if (pref.history?.length) {
           const session = await this.resume();
           for (const [i, m] of pref.history.entries()) {
             signal.throwIfAborted();

@@ -15,7 +15,7 @@ export class OpenAIProvider extends Provider {
   ) {
     super(model, timeout, tokens);
   }
-  async capabilities() {
+  protected async describe() {
     // The Models API has no capability flags. For custom deployment IDs and
     // newer families, negotiate the requested feature with Responses itself.
     if (
@@ -63,7 +63,7 @@ export class OpenAIProvider extends Provider {
             ? r.messages[0].content
             : input,
         max_output_tokens: tokens,
-        include: ['reasoning.encrypted_content'],
+        include: r.tools?.length ? ['reasoning.encrypted_content'] : undefined,
         ...(r.tools?.length
           ? {
               tools: r.tools.map((t) => ({ ...t, type: 'function' as const, strict: true })),

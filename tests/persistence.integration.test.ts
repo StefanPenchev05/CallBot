@@ -28,7 +28,7 @@ import { AssistantService } from '../src/ai/assistant.service.js';
 import { ToolExecutor } from '../src/ai/tools/tool.executor.js';
 import { createToolRegistry } from '../src/ai/tools/tool.registry.js';
 import { OpenAIProvider } from '../src/ai/providers/openai.provider.js';
-import { append } from '../src/conversation/message.repository.js';
+import { append, lookup } from '../src/conversation/message.repository.js';
 import { SessionService } from '../src/conversation/session.service.js';
 import { Conversation } from '../src/models/Conversation.model.js';
 import { StoredMessage } from '../src/models/Message.model.js';
@@ -740,6 +740,26 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
     expect(await again.respond('fresh turn', actor, '14')).toBe('persisted reply');
     expect(await Conversation.countDocuments({ ownerId: 123, status: 'active' })).toBe(1);
     expect(await Conversation.countDocuments({ ownerId: 123, status: 'closed' })).toBe(2);
+  });
+  it('fences stale responses after a lost lease and scopes retention and lookups to the owner', async () => {
+    const first = await Conversation.create({ ownerId: 123 });
+    const second = await Conversation.create({ ownerId: 456 });
+    const scope = { ownerId: 123, conversationId: first._id };
+    const incoming = await append(scope, 'user', 'old turn', '40', 0, { expectedSequence: 0 });
+    const later = await append(scope, 'user', 'new turn', '41', 2, {
+      expectedSequence: incoming.sequence,
+    });
+    await expect(
+      append(scope, 'assistant', 'stale response', '40', 0, {
+        expectedSequence: incoming.sequence,
+      }),
+    ).rejects.toThrow('SESSION_CHANGED');
+    await append({ ownerId: 456, conversationId: second._id }, 'user', 'other owner', '40', 0);
+    expect((await lookup(123, '40', 'user'))?.content).toBe('old turn');
+    expect((await lookup(456, '40', 'user'))?.content).toBe('other owner');
+    expect(await lookup(123, '40', 'assistant')).toBeNull();
+    expect(later.expiresAt?.getTime()).toBeGreaterThan(Date.now() + 86400000);
+    expect(incoming.expiresAt).toBeUndefined();
   });
   it('replays an interrupted session transition and isolates owner records', async () => {
     await Preference.create({

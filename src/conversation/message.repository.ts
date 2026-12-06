@@ -14,21 +14,26 @@ export async function append(
   content: string,
   transportId: string,
   retentionDays: number,
-  model?: string,
+  options: { model?: string; expectedSequence?: number } = {},
 ) {
   const session = await Conversation.findOneAndUpdate(
-    { _id: scope.conversationId, ownerId: scope.ownerId, status: 'active' },
+    {
+      _id: scope.conversationId,
+      ownerId: scope.ownerId,
+      status: 'active',
+      ...(options.expectedSequence === undefined ? {} : { sequence: options.expectedSequence }),
+    },
     { $inc: { sequence: 1 }, $currentDate: { lastActivityAt: true } },
     { returnDocument: 'after' },
   ).lean();
-  if (!session) throw new AppError('SESSION_CLOSED');
+  if (!session) throw new AppError('SESSION_CHANGED');
   return StoredMessage.findOneAndUpdate(
     { ownerId: scope.ownerId, role, transportId },
     {
       $setOnInsert: {
         ...scope,
         content,
-        model,
+        model: options.model,
         sequence: session.sequence,
         expiresAt: retentionDays ? new Date(Date.now() + retentionDays * 86400000) : undefined,
       },

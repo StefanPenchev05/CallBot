@@ -61,7 +61,10 @@ const schema = z
     OPENAI_MODEL: optional,
     GROQ_API_KEY: optional,
     GROQ_MODEL: optional,
-    LOCAL_LLM_BASE_URL: z.url().refine(v => {const u=new URL(v); return ['http:','https:'].includes(u.protocol) && !u.username && !u.password && !u.search && !u.hash}).default('http://localhost:11434'),
+    LOCAL_LLM_BASE_URL: z.url({ protocol: /^https?$/ }).refine(value => {
+      const url = URL.parse(value);
+      return url && !url.username && !url.password && !url.search && !url.hash;
+    }, 'Expected an HTTP(S) endpoint without credentials, query or fragment').default('http://localhost:11434'),
     LOCAL_LLM_MODEL: optional,
     LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(90000),
     LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(1).max(32000).default(2000),

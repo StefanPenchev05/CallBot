@@ -12,7 +12,7 @@ export class GroqProvider extends Provider {
   ) {
     super(model, timeout, tokens);
   }
-  async capabilities() {
+  protected async describe() {
     const structured = [
       'openai/gpt-oss-20b',
       'openai/gpt-oss-120b',
