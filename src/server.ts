@@ -19,9 +19,9 @@ import { Conversation } from './models/Conversation.model.js';
 import { StoredMessage } from './models/Message.model.js';
 import { SessionService } from './conversation/session.service.js';
 import { createProvider } from './ai/providers/provider.factory.js';
-import { createOpenAI } from './ai/openai.client.js';
 import { BriefingService } from './ai/briefing.service.js';
-import { VoiceService } from './ai/voice.service.js';
+import {createSpeech} from './voice/speech.js';
+import {VoiceConversation} from './voice/conversation.js';
 import { DeliveryService, MongoDeliveryLedger } from './delivery/delivery.service.js';
 import { TelegramDelivery } from './delivery/telegram.delivery.js';
 import { MongoBriefingStore } from './scheduling/briefing.repository.js';
@@ -75,14 +75,18 @@ async function main() {
     new ToolExecutor(registry, env.TELEGRAM_OWNER_ID),
     sessions,
   );
+  const speech=createSpeech(env);
+  let voice:VoiceConversation|undefined;
   const bot = createBot(env, {
+    turn: env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice' ? (actor,input)=>voice!.accept(actor,input):undefined,
+    cancel:async(id)=>{await voice?.cancel(id)},
     status: async () => {
       const sources = (await sourceStatuses(env))
         .map(
           (s) => `${s.source}: ${s.status}\n${s.detail}\nLast sync: ${s.lastSyncedAt ?? 'never'}`,
         )
         .join('\n\n');
-      return `${sources}\n\n${await describeBriefingSchedule(queues.briefing, env.USER_TIMEZONE)}`;
+      return [sources,await describeBriefingSchedule(queues.briefing, env.USER_TIMEZONE),voice?await voice.status():'Reasoning '+env.LLM_PROVIDER+' | conversation speech disabled'].join('\n\n');
     },
     brief: async (updateId) => {
       await queues.briefing.add('manual-briefing', {}, { jobId: `telegram-${updateId}` });
@@ -91,6 +95,10 @@ async function main() {
     session: (cmd, actor, id) => sessions.command(cmd, actor, id),
     gmailLink: oauth ? () => oauth.authorizationLink() : undefined,
   });
+  if(env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice'){
+    voice=new VoiceConversation(env,speech,assistant,sessions,bot.telegram,redis);
+    await voice.start(workerRedis);
+  }
   const delivery = new DeliveryService(
     new TelegramDelivery(bot.telegram),
     new MongoDeliveryLedger(),
@@ -114,7 +122,7 @@ async function main() {
           generator: new BriefingService(provider, env.LLM_BRIEFING_OUTPUT_TOKENS),
           delivery,
           voice: env.ENABLE_VOICE_BRIEFINGS
-            ? new VoiceService(createOpenAI(env), env.OPENAI_TTS_MODEL!, env.OPENAI_TTS_VOICE!)
+            ? {generate:async(text:string)=>(await speech.synthesize(text,AbortSignal.timeout(env.VOICE_JOB_TIMEOUT_MS))).audio}
             : undefined,
           sources: () => sourceStatuses(env),
           chatId: env.TELEGRAM_OWNER_ID,
@@ -163,6 +171,7 @@ async function main() {
     } catch {
       /* Polling may not have started or webhook mode is active. */
     }
+    await voice?.close();
     await Promise.all(workers.map((w) => w.close()));
     await Promise.all(Object.values(queues).map((q) => q.close()));
     await Promise.all([redis.quit(), workerRedis.quit(), mongoose.disconnect(), closed]);

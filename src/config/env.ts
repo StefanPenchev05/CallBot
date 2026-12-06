@@ -1,3 +1,4 @@
+import {voiceFields} from '../voice/config.js';
 import { z } from 'zod';
 
 const optional = z.preprocess((v) => (v === '' ? undefined : v), z.string().optional());
@@ -74,6 +75,7 @@ const schema = z
     MESSAGE_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(0),
     OPENAI_TTS_MODEL: optional,
     OPENAI_TTS_VOICE: optional,
+    ...voiceFields,
     ENABLE_VOICE_BRIEFINGS: bool.default(false),
     ENABLE_ICLOUD: bool.default(false),
     ICLOUD_EMAIL: optional,
@@ -151,9 +153,19 @@ const schema = z
     if (env.LLM_PROVIDER==='openai') requireFields(['OPENAI_API_KEY','OPENAI_MODEL']);
     if (env.LLM_PROVIDER==='groq') requireFields(['GROQ_API_KEY','GROQ_MODEL']);
     if (env.LLM_PROVIDER==='local') requireFields(['LOCAL_LLM_MODEL']);
-    if(env.ENABLE_VOICE_BRIEFINGS) {
-      requireFields(['OPENAI_API_KEY','OPENAI_TTS_MODEL','OPENAI_TTS_VOICE']);
-      if(env.VOICE_PROVIDER!=='openai') ctx.addIssue({code:'custom',path:['VOICE_PROVIDER'],message:'Voice briefings require OpenAI speech'});
+    const tts=env.TTS_PROVIDER ?? env.VOICE_PROVIDER;
+    const voiceIssue=(key:string)=>ctx.addIssue({code:'custom',path:[key],message:'Invalid speech privacy or fallback configuration'});
+    if(env.ENABLE_VOICE_INPUT){
+      const ids=[env.STT_PROVIDER,env.STT_FALLBACK_PROVIDER];
+      if(ids.includes('whisper-local'))requireFields(['WHISPER_MODEL_PATH']);
+      if(ids.includes('groq'))requireFields(['GROQ_STT_API_KEY']);
+      if(env.SPEECH_LOCAL_ONLY && ids.includes('groq') || env.STT_FALLBACK_PROVIDER===env.STT_PROVIDER || env.STT_FALLBACK_PROVIDER==='groq' && !env.ALLOW_CLOUD_AUDIO_FALLBACK)voiceIssue('STT_PROVIDER');
+    }
+    if(env.ENABLE_VOICE_BRIEFINGS || env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice'){
+      const ids=[tts,env.TTS_FALLBACK_PROVIDER];
+      if(ids.includes('piper'))requireFields(['PIPER_MODEL_PATH']);
+      if(ids.includes('openai'))requireFields(['OPENAI_API_KEY','OPENAI_TTS_MODEL','OPENAI_TTS_VOICE']);
+      if(env.SPEECH_LOCAL_ONLY && ids.some(id=>id && id!=='piper') || env.TTS_FALLBACK_PROVIDER===tts || env.TTS_FALLBACK_PROVIDER && env.TTS_FALLBACK_PROVIDER!=='piper' && !env.ALLOW_CLOUD_TEXT_FALLBACK)voiceIssue('TTS_PROVIDER');
     }
     if (env.ENABLE_ICLOUD) {
       requireFields(['ICLOUD_EMAIL', 'ICLOUD_APP_PASSWORD']);

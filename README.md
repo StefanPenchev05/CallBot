@@ -164,6 +164,8 @@ Chief stores one active Telegram conversation per owner, with ordered messages i
 
 Original messages persist by default. A positive `MESSAGE_RETENTION_DAYS` sets a MongoDB TTL expiry on newly inserted or imported messages. Changes apply prospectively. Summaries, session metadata and the preserved legacy array have independent lifetimes and remain after message expiry. Expired messages also lose their transport deduplication keys.
 
+Closing or replacing a session keeps its records. MongoDB removes eligible messages asynchronously. The TTL does not erase backups, briefings, or copies already sent to Telegram or the selected provider. In webhook mode BullMQ holds incoming updates in Redis while processing or retrying them. Successful handling replaces the payload with the update ID. Failed jobs can retain their payload under the queue’s age and count limits. Use separate databases when changing owners because briefings and integration state belong to the installation.
+
 **Manual recovery check.** Send `/start`, then ask Chief to remember a synthetic project name. Record the ID from `/session`, restart the backend, and check the same ID and a follow-up answer. Send `/new` and confirm a different ID. Send `/end` followed by `/session` and confirm closure. Ask another question to start a new session. Use `/brief` to exercise the configured provider's structured-output path.
 
 ## OpenAI and voice setup

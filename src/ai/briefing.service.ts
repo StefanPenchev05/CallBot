@@ -1,3 +1,4 @@
+import {chiefIdentity} from './personality.js';
 import { z } from 'zod';
 import type { LlmProvider } from './providers/llm.types.js';
 import { briefingSchema, validateBriefing, type BriefingContent } from './briefing.schema.js';
@@ -16,7 +17,7 @@ export class BriefingService {
       try {
         response = await this.provider.generate({
           maxTokens: this.maxTokens,
-          instructions: `${DATA_BOUNDARY} Produce a factual briefing and concise spoken version. Every supplied event ID must appear in a section with its original source. Include no other event IDs. Prioritize failures and action items. Label synthetic demo events explicitly. State source availability and monitoring observations exactly as supplied. Do not infer health from absent events. ${attempt ? 'The previous output failed validation. Include every event and obey the schema.' : ''}`,
+          instructions: `${chiefIdentity(false)} ${DATA_BOUNDARY} Produce a factual briefing and concise spoken version. Every supplied event ID must appear in a section with its original source. Include no other event IDs. Prioritize failures and action items. Label synthetic demo events explicitly. State source availability and monitoring observations exactly as supplied. Do not infer health from absent events. ${attempt ? 'The previous output failed validation. Include every event and obey the schema.' : ''}`,
           messages: [
             {
               role: 'user',

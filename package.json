@@ -30,7 +30,7 @@
     "ioredis": "^6.0.0",
     "ipaddr.js": "^2.5.0",
     "mailparser": "^3.15.2",
-    "mongoose": "^9.12.1",
+    "mongoose": "^9.12.2",
     "nodemailer": "^10.6.3",
     "openai": "^7.57.0",
     "pino": "^10.4.0",

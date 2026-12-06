@@ -6,6 +6,7 @@ const schema = new Schema({
   content: { type: String, required: true },
   timestamp: { type: Date, default: Date.now },
   sequence: { type: Number, required: true },
+  modality:String, speechProvider:String, audioSeconds:Number, updateId:Number,
   transportId: String,
   model: String,
   expiresAt: Date,
