@@ -19,7 +19,7 @@ if (major < 22 || (major === 22 && minor < 13)) {
     process.exitCode = 1;
   } else if (flags.includes('--help')) {
     console.log(
-      'npm run smoke: checks configuration, MongoDB writes/indexes, Redis writes/Lua, Telegram getMe/webhook mode, and a synthetic OpenAI briefing (small API charge).',
+      'npm run smoke: checks configuration, MongoDB writes/indexes, Redis writes/Lua, Telegram getMe/webhook mode, and a synthetic briefing with the selected provider (cloud usage may be billable).',
     );
     console.log('npm run smoke -- --local-only: skips all provider requests.');
     console.log(

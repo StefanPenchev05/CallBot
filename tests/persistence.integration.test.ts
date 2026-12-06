@@ -27,12 +27,16 @@ import { GmailOAuth } from '../src/integrations/gmail/gmail.oauth.js';
 import { AssistantService } from '../src/ai/assistant.service.js';
 import { ToolExecutor } from '../src/ai/tools/tool.executor.js';
 import { createToolRegistry } from '../src/ai/tools/tool.registry.js';
+import {OpenAIProvider} from '../src/ai/providers/openai.provider.js';
+import {SessionService} from '../src/conversation/session.service.js';
+import {Conversation} from '../src/models/Conversation.model.js';
+import {StoredMessage} from '../src/models/Message.model.js';
 import type OpenAI from 'openai';
 import { Telegram } from 'telegraf';
 import type { Update } from 'telegraf/types';
 import { createBot } from '../src/bot/telegram.bot.js';
 const enabled = process.env.RUN_INTEGRATION_TESTS === 'true';
-const models = [Event, Briefing, Delivery, Integration, Preference, WebhookReceipt];
+const models = [Conversation,StoredMessage,Event, Briefing, Delivery, Integration, Preference, WebhookReceipt];
 const mongoUri = process.env.TEST_MONGODB_URI ?? 'mongodb://127.0.0.1:27018/callbot_test';
 const redisUrl = process.env.TEST_REDIS_URL ?? 'redis://127.0.0.1:6380';
 const env = parseEnv({
@@ -77,6 +81,7 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
       .spyOn(Telegram.prototype, 'callApi')
       .mockResolvedValue({ message_id: 1 } as never);
     const services = {
+      session:vi.fn(async ()=>'Active session'),
       status: vi.fn(async () => 'Sources unknown'),
       brief: vi.fn(async () => {}),
       chat: vi.fn(async () => 'Answer'),
@@ -119,7 +124,7 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
         userId: 123,
         chatId: 123,
         chatType: 'private',
-      });
+      },4);
     } finally {
       api.mockRestore();
     }
@@ -624,13 +629,8 @@ describe.skipIf(!enabled)('real MongoDB and Redis integration', () => {
         output_text: 'No monitoring is configured; health is unknown.',
       });
     const assistant = new AssistantService(
-      { responses: { create } } as unknown as OpenAI,
-      'model',
-      123,
-      new ToolExecutor(registry, 123),
-      redis,
-      [],
-      [],
+      new OpenAIProvider({responses:{create}} as unknown as OpenAI,'gpt-4.1-mini',90000,2000),
+      env,new ToolExecutor(registry,123),new SessionService(env,redis),
     );
     expect(
       await assistant.respond('How are my apps?', {

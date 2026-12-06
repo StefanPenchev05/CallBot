@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { FunctionTool } from 'openai/resources/responses/responses';
+import type { ToolDefinition } from '../providers/llm.types.js';
 import type { Actor } from '../../bot/middleware/owner-auth.middleware.js';
 import { assertOwner } from '../../bot/middleware/owner-auth.middleware.js';
 import type { Env } from '../../config/env.js';
@@ -8,7 +8,7 @@ import type { GmailClient } from '../../integrations/gmail/gmail.client.js';
 import type { SourceStatus } from '../../events/event.types.js';
 import { AppError } from '../../utils/errors.js';
 export interface RegisteredTool {
-  definition: FunctionTool;
+  definition: ToolDefinition;
   execute(input: unknown, actor: Actor): Promise<unknown>;
 }
 function tool<T>(
@@ -21,7 +21,7 @@ function tool<T>(
   const parameters = z.toJSONSchema(schema);
   delete parameters.$schema;
   return {
-    definition: { type: 'function', name, description, parameters, strict: true },
+    definition: { name, description, parameters },
     execute: async (input, actor) => {
       assertOwner(actor, ownerId);
       return run(schema.parse(input));

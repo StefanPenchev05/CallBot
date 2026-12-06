@@ -1,3 +1,4 @@
+import type { ToolCall } from '../providers/llm.types.js';
 import { z } from 'zod';
 import type { Actor } from '../../bot/middleware/owner-auth.middleware.js';
 import { assertOwner } from '../../bot/middleware/owner-auth.middleware.js';
@@ -10,6 +11,9 @@ export class ToolExecutor {
     readonly registry: Map<string, RegisteredTool>,
     private readonly ownerId: number,
   ) {}
+  executeCall(call: ToolCall, actor: Actor, signal: AbortSignal) {
+    return this.execute(call.name, call.arguments, actor, signal);
+  }
   async execute(name: string, args: string, actor: Actor, signal?: AbortSignal) {
     assertOwner(actor, this.ownerId);
     const tool = this.registry.get(name);

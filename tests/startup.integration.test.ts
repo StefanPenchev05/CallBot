@@ -212,7 +212,7 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
           openaiCalls++;
           const payload = z
             .object({
-              model: z.literal('fixture-model'),
+              model: z.literal('gpt-4.1-mini'),
               input: z.string(),
               store: z.literal(false),
               text: z.object({
@@ -312,7 +312,7 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
           TELEGRAM_OWNER_ID: '123',
           TELEGRAM_MODE: 'polling',
           OPENAI_API_KEY: 'fixture-key',
-          OPENAI_MODEL: 'fixture-model',
+          OPENAI_MODEL: 'gpt-4.1-mini',
           OPENAI_BASE_URL: 'https://api.openai.com/v1',
           ENABLE_GMAIL: 'false',
           ENABLE_GITHUB: 'false',

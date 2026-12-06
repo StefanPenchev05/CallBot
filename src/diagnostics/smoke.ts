@@ -4,12 +4,12 @@ import { Redis } from 'ioredis';
 import { Telegram } from 'telegraf';
 import { z } from 'zod';
 import { parseEnv, type Env } from '../config/env.js';
-import { createOpenAI } from '../ai/openai.client.js';
+import { createProvider } from '../ai/providers/provider.factory.js';
 import { BriefingService } from '../ai/briefing.service.js';
 import { AppError } from '../utils/errors.js';
 
 export interface SmokeResult {
-  check: 'configuration' | 'mongodb' | 'redis' | 'telegram' | 'openai';
+  check: 'configuration' | 'mongodb' | 'redis' | 'telegram' | 'reasoning';
   status: 'PASS' | 'FAIL' | 'SKIP';
   detail: string;
 }
@@ -17,7 +17,7 @@ export interface SmokeProbes {
   mongodb(env: Env): Promise<void>;
   redis(env: Env): Promise<void>;
   telegram(env: Env): Promise<void>;
-  openai(env: Env): Promise<void>;
+  reasoning(env: Env): Promise<void>;
 }
 
 export async function probeMongoDB(env: Pick<Env, 'MONGODB_URI'>) {
@@ -96,15 +96,9 @@ export async function probeTelegram(env: Env) {
   // No getUpdates, sendMessage, or webhook mutation: this probe cannot consume owner commands.
 }
 
-export async function probeOpenAI(env: Env) {
+export async function probeReasoning(env: Env) {
   const now = new Date();
-  const client = createOpenAI(env).withOptions({
-    baseURL: 'https://api.openai.com/v1',
-    timeout: 20_000,
-    maxRetries: 0,
-    logLevel: 'off',
-  });
-  await new BriefingService(client, env.OPENAI_MODEL).generate(
+  await new BriefingService(createProvider(env),env.LLM_BRIEFING_OUTPUT_TOKENS).generate(
     [
       {
         id: 'smoke-event',
@@ -135,7 +129,7 @@ const liveProbes: SmokeProbes = {
   mongodb: probeMongoDB,
   redis: probeRedis,
   telegram: probeTelegram,
-  openai: probeOpenAI,
+  reasoning: probeReasoning,
 };
 const success = {
   mongodb:
@@ -143,8 +137,8 @@ const success = {
   redis: 'Connected; temporary write/read and BullMQ Lua capability succeeded; probe key removed.',
   telegram:
     'Real Telegram getMe and delivery-mode checks passed. Owner identity and message delivery still require the manual /start → /brief check.',
-  openai:
-    'Real Responses API returned a valid structured briefing for synthetic data. Voice and conversational tools were not tested.',
+  reasoning:
+    'Configured reasoning provider returned a valid structured briefing for synthetic data. Voice and conversational tools were not tested.',
 };
 export function smokeFailure(check: SmokeResult['check'], error: unknown) {
   const status =
@@ -169,8 +163,8 @@ export function smokeFailure(check: SmokeResult['check'], error: unknown) {
   if (status === 403)
     return 'Provider denied access (HTTP 403). Check account and project permissions.';
   if (status === 429) return 'Provider returned HTTP 429. Check quota, billing and rate limits.';
-  if (check === 'openai')
-    return 'Responses generation or structured-output validation failed. Check OPENAI_MODEL access/compatibility, billing and network connectivity.';
+  if (check === 'reasoning')
+    return 'Responses generation or structured-output validation failed. Check the configured reasoning model access/compatibility, billing and network connectivity.';
   return 'Telegram connectivity failed. Check the bot token and network connectivity.';
 }
 
@@ -193,7 +187,7 @@ export async function runSmokeChecks(
         status: 'FAIL',
         detail: `Missing or invalid settings: ${fields}. Values are intentionally not printed.`,
       },
-      ...(['mongodb', 'redis', 'telegram', 'openai'] as const).map((check) => ({
+      ...(['mongodb', 'redis', 'telegram', 'reasoning'] as const).map((check) => ({
         check,
         status: 'SKIP' as const,
         detail: 'Configuration must pass first; connectivity was not verified.',
@@ -207,8 +201,8 @@ export async function runSmokeChecks(
       detail: `Configuration valid. Gmail ${env.ENABLE_GMAIL ? 'enabled' : 'disabled'}; GitHub ${env.ENABLE_GITHUB ? 'enabled' : 'disabled'}; neither connector is contacted by this smoke test.`,
     },
   ];
-  for (const check of ['mongodb', 'redis', 'telegram', 'openai'] as const) {
-    if (localOnly && (check === 'telegram' || check === 'openai')) {
+  for (const check of ['mongodb', 'redis', 'telegram', 'reasoning'] as const) {
+    if (localOnly && (check === 'telegram' || check === 'reasoning')) {
       results.push({
         check,
         status: 'SKIP',

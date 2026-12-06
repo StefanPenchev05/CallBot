@@ -15,6 +15,10 @@ import { Delivery } from './models/Delivery.model.js';
 import { Integration } from './models/Integration.model.js';
 import { EventRepository } from './events/event.repository.js';
 import { seedMockEvents } from './events/mock.provider.js';
+import { Conversation } from './models/Conversation.model.js';
+import { StoredMessage } from './models/Message.model.js';
+import { SessionService } from './conversation/session.service.js';
+import { createProvider } from './ai/providers/provider.factory.js';
 import { createOpenAI } from './ai/openai.client.js';
 import { BriefingService } from './ai/briefing.service.js';
 import { VoiceService } from './ai/voice.service.js';
@@ -39,7 +43,7 @@ async function main() {
   const env = parseEnv(process.env);
   await connectDatabase(env.MONGODB_URI);
   await Promise.all([
-    Preference.init(),
+    Preference.init(), Conversation.init(), StoredMessage.init(),
     Event.init(),
     Briefing.init(),
     Delivery.init(),
@@ -51,7 +55,8 @@ async function main() {
   await Promise.all([redis.connect(), workerRedis.connect()]);
   const queues = createQueues(redis, env.QUEUE_PREFIX);
   const events = new EventRepository();
-  const openai = createOpenAI(env);
+  const provider = createProvider(env);
+  const sessions=new SessionService(env,redis);
   if (env.ENABLE_MOCK_EVENTS) await seedMockEvents(events);
   const github = env.ENABLE_GITHUB
     ? new GitHubClient(env.GITHUB_TOKEN!, env.GITHUB_REPOSITORIES)
@@ -63,13 +68,7 @@ async function main() {
     statuses: () => sourceStatuses(env),
   });
   const assistant = new AssistantService(
-    openai,
-    env.OPENAI_MODEL,
-    env.TELEGRAM_OWNER_ID,
-    new ToolExecutor(registry, env.TELEGRAM_OWNER_ID),
-    redis,
-    env.GITHUB_REPOSITORIES,
-    env.MONITORED_APPLICATIONS.map((a) => a.id),
+    provider, env, new ToolExecutor(registry, env.TELEGRAM_OWNER_ID), sessions,
   );
   const bot = createBot(env, {
     status: async () => {
@@ -83,7 +82,8 @@ async function main() {
     brief: async (updateId) => {
       await queues.briefing.add('manual-briefing', {}, { jobId: `telegram-${updateId}` });
     },
-    chat: (text, actor) => assistant.respond(text, actor),
+    chat: (text, actor, id) => assistant.respond(text, actor, String(id)),
+    session:(cmd,actor,id)=>sessions.command(cmd,actor,id),
     gmailLink: oauth ? () => oauth.authorizationLink() : undefined,
   });
   const delivery = new DeliveryService(
@@ -106,10 +106,10 @@ async function main() {
         await processBriefing(jobKey, {
           store: new MongoBriefingStore(env.BRIEFING_INTERVAL_HOURS),
           events,
-          generator: new BriefingService(openai, env.OPENAI_MODEL),
+          generator: new BriefingService(provider, env.LLM_BRIEFING_OUTPUT_TOKENS),
           delivery,
           voice: env.ENABLE_VOICE_BRIEFINGS
-            ? new VoiceService(openai, env.OPENAI_TTS_MODEL!, env.OPENAI_TTS_VOICE!)
+            ? new VoiceService(createOpenAI(env), env.OPENAI_TTS_MODEL!, env.OPENAI_TTS_VOICE!)
             : undefined,
           sources: () => sourceStatuses(env),
           chatId: env.TELEGRAM_OWNER_ID,

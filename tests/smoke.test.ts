@@ -22,7 +22,7 @@ function probes(): SmokeProbes {
     mongodb: vi.fn(async () => {}),
     redis: vi.fn(async () => {}),
     telegram: vi.fn(async () => {}),
-    openai: vi.fn(async () => {}),
+    reasoning: vi.fn(async () => {}),
   };
 }
 describe('development smoke checks', () => {
@@ -50,10 +50,10 @@ describe('development smoke checks', () => {
     const checks = probes();
     const results = await runSmokeChecks(env, true, checks);
     expect(checks.telegram).not.toHaveBeenCalled();
-    expect(checks.openai).not.toHaveBeenCalled();
+    expect(checks.reasoning).not.toHaveBeenCalled();
     expect(results.filter((r) => r.status === 'SKIP').map((r) => r.check)).toEqual([
       'telegram',
-      'openai',
+      'reasoning',
     ]);
   });
   it('continues independent diagnostics after failure and never exposes credential-bearing errors', async () => {
@@ -62,7 +62,7 @@ describe('development smoke checks', () => {
     vi.mocked(checks.telegram).mockRejectedValue(
       new Error('https://api.telegram.org/botfake-secret-token/getMe'),
     );
-    vi.mocked(checks.openai).mockRejectedValue({
+    vi.mocked(checks.reasoning).mockRejectedValue({
       status: 401,
       message: 'Bearer fake-openai-secret',
     });
@@ -70,8 +70,8 @@ describe('development smoke checks', () => {
     expect(results.find((r) => r.check === 'redis')?.status).toBe('PASS');
     expect(results.filter((r) => r.status === 'FAIL')).toHaveLength(3);
     expect(JSON.stringify(results)).not.toMatch(/fake-secret|fake-openai|user:secret/);
-    expect(results.find((r) => r.check === 'openai')?.detail).toContain('401');
-    expect(smokeFailure('openai', { status: 429 })).toContain('quota');
+    expect(results.find((r) => r.check === 'reasoning')?.detail).toContain('401');
+    expect(smokeFailure('reasoning', { status: 429 })).toContain('quota');
   });
   it('checks Telegram without consuming updates, sending messages, or changing webhooks', async () => {
     const call = vi

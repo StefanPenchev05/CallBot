@@ -122,7 +122,7 @@ npm start
 
 These directories persist the native services' state. They do not migrate existing Docker data or repair Docker storage. Stop foreground services with Ctrl-C. Keep MongoDB, Redis and CallBot running, and keep the Mac awake for scheduled reports. Shutdown/sleep delays execution; this local MVP does not wake the computer.
 
-If commands stall while reading files, check `ls -lO src/events/event.types.ts`. A `dataless` flag indicates an offloaded macOS file. In Finder, download/keep the CallBot folder locally, or place the checkout outside an optimized cloud-synced Documents folder. On this workstation, offloaded source/dependency files delayed initial checks; dependencies were restored with `npm ci` without changing the lockfile.
+If commands stall while reading files, check `ls -lO src/events/event.types.ts`. A `dataless` flag indicates an offloaded macOS file. In Finder, download/keep the CallBot folder locally, or place the checkout outside an optimized cloud-synced Documents folder. On this workstation, offloaded source/dependency files delayed initial checks; dependencies were restored with `npm ci`. Fresh-install validation also repaired three missing MongoDB optional peer-dependency entries in the lockfile; existing package versions were retained.
 
 ## Telegram setup
 
@@ -325,7 +325,11 @@ Verification on 2026-11-18:
 | Not verified live                    | OpenAI generation and speech, Telegram owner identity/commands/text/voice delivery, Gmail and GitHub. OpenAI key/model and optional-provider credentials are absent locally.                   |
 | Failed                               | Docker MongoDB startup: Docker filesystem has no free space. Cleanup remains a manual action; no Docker data was deleted.                                                                      |
 
-The repository passes the complete unit/integration suite, type checking, lint, formatting and build against the isolated native services. The local `.env` itself fails smoke validation until `OPENAI_API_KEY` and `OPENAI_MODEL` are populated. Successful Telegram identity checks do not establish end-to-end delivery.
+All **57 unit/integration tests** passed, along with type checking, ESLint, formatting and the TypeScript build, using isolated native MongoDB/Redis. Final checks also ran in an identical temporary copy to avoid macOS offloaded-file stalls; source/test/script/manifest hashes matched the working checkout. The verified build is present in `dist/`. The local `.env` itself fails smoke validation until `OPENAI_API_KEY` and `OPENAI_MODEL` are populated. Successful Telegram identity checks do not establish end-to-end delivery.
+
+Fresh `npm ci` succeeds with npm 11.3 and 11.12 after the lockfile repair. npm 11.12 still reports an optional MongoDB GCP-metadata peer mismatch through `npm ls`; npm 11.3 installs the compatible nested peer. Local MongoDB connectivity and the full application tests pass with both installed trees. GCP database authentication remains outside this local verification.
+
+Production dependency audit (`npm audit --omit=dev`) reports zero vulnerabilities. The full audit still reports 11 high-severity development-toolchain entries through one [unpatched picomatch ReDoS advisory](https://github.com/advisories/GHSA-fc5q-39xc-vjpf), updated 2026-11-17. No forced downgrade of Vitest/ESLint was applied. This remains a development dependency limitation, separate from the passing functional checks.
 
 ## Scope and next steps
 

@@ -1,4 +1,4 @@
-export type Source = 'gmail' | 'github' | 'monitoring';
+export type Source = 'gmail' | 'github' | 'monitoring' | 'icloud' | 'whatsapp';
 export type Priority = 'low' | 'medium' | 'high' | 'critical';
 export interface AssistantEvent {
   id: string;

@@ -9,7 +9,7 @@ export const briefingSchema = z
       .array(
         z
           .object({
-            source: z.enum(['gmail', 'github', 'monitoring']),
+            source: z.enum(['gmail', 'github', 'monitoring', 'icloud', 'whatsapp']),
             title: z.string().max(200),
             content: z.string().max(1500),
             eventIds: z.array(z.string()).max(100),

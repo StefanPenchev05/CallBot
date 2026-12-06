@@ -1,3 +1,4 @@
+import type { Command } from '../conversation/session.service.js';
 import { Telegraf } from 'telegraf';
 import type { Env } from '../config/env.js';
 import { ownerAuth, type Actor } from './middleware/owner-auth.middleware.js';
@@ -8,13 +9,14 @@ import { errorInfo } from '../utils/errors.js';
 export interface BotServices {
   status(): Promise<string>;
   brief(updateId: number): Promise<void>;
-  chat(text: string, actor: Actor): Promise<string>;
+  session(cmd: Command,actor: Actor,id:number):Promise<string>;
+  chat(text: string, actor: Actor,id:number): Promise<string>;
   gmailLink?(): Promise<string>;
 }
 const HELP =
-  'CallBot — your private assistant\n/start — initialize\n/brief — request a briefing\n/status — sources, monitoring and next automatic briefing\n/help — commands\n/connect_gmail — authorize your configured Gmail account\nAsk a question in plain text. Tools are read-only. Voice briefings use an AI-generated voice.';
+  'Chief — your private assistant\n/new — start a fresh session\n/end — close the session\n/session — show session status\n/start — initialize\n/brief — request a briefing\n/status — sources, monitoring and next automatic briefing\n/help — commands\n/connect_gmail — authorize your configured Gmail account\nAsk a question in plain text. Tools are read-only. Voice briefings use an AI-generated voice.';
 export function createBot(env: Env, services: BotServices) {
-  const bot = new Telegraf(env.TELEGRAM_BOT_TOKEN, { handlerTimeout: 120_000 });
+  const bot = new Telegraf(env.TELEGRAM_BOT_TOKEN, { handlerTimeout: env.LLM_TIMEOUT_MS + 30000 });
   bot.use(ownerAuth(env.TELEGRAM_OWNER_ID));
   bot.start(async (ctx) => {
     await Preference.updateOne(
@@ -47,12 +49,15 @@ export function createBot(env: Env, services: BotServices) {
       link_preview_options: { is_disabled: true },
     });
   });
+  for(const command of ['new','end','session'] as const){
+    bot.command(command,async ctx=>ctx.reply(await services.session(command,{userId:ctx.from.id,chatId:ctx.chat.id,chatType:ctx.chat.type},ctx.message.message_id)));
+  }
   bot.on('text', async (ctx) => {
     const answer = await services.chat(ctx.message.text.slice(0, 8000), {
       userId: ctx.from.id,
       chatId: ctx.chat.id,
       chatType: ctx.chat.type,
-    });
+    },ctx.message.message_id);
     await ctx.reply(answer.slice(0, 4000));
   });
   bot.catch(async (error, ctx) => {

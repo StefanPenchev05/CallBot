@@ -1,7 +1,7 @@
 import { Schema, model } from 'mongoose';
 export interface IntegrationRecord {
   key: string;
-  source: 'gmail' | 'github' | 'monitoring';
+  source: 'gmail' | 'github' | 'monitoring' | 'icloud' | 'whatsapp';
   status: 'unknown' | 'connected' | 'error' | 'disabled';
   cursor?: string;
   lastSyncedAt?: Date;
