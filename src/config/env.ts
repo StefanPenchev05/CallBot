@@ -1,9 +1,17 @@
-import {voiceFields} from '../voice/config.js';
+import { voiceFields } from '../voice/config.js';
 import { z } from 'zod';
 
 const optional = z.preprocess((v) => (v === '' ? undefined : v), z.string().optional());
 const bool = z.enum(['true', 'false']).transform((v) => v === 'true');
-const csv = z.string().default('').transform((s) => s.split(',').map((v) => v.trim()).filter(Boolean));
+const csv = z
+  .string()
+  .default('')
+  .transform((s) =>
+    s
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean),
+  );
 function callbackUrl(value: string | undefined, path: string, local: boolean) {
   try {
     const url = new URL(value ?? '');
@@ -57,15 +65,18 @@ const schema = z
     TELEGRAM_MODE: z.enum(['polling', 'webhook']).default('polling'),
     TELEGRAM_WEBHOOK_URL: optional,
     TELEGRAM_WEBHOOK_SECRET: optional,
-    LLM_PROVIDER: z.enum(['openai','groq','local']).default('openai'),
+    LLM_PROVIDER: z.enum(['openai', 'groq', 'local']).default('openai'),
     OPENAI_API_KEY: optional,
     OPENAI_MODEL: optional,
     GROQ_API_KEY: optional,
     GROQ_MODEL: optional,
-    LOCAL_LLM_BASE_URL: z.url({ protocol: /^https?$/ }).refine(value => {
-      const url = URL.parse(value);
-      return url && !url.username && !url.password && !url.search && !url.hash;
-    }, 'Expected an HTTP(S) endpoint without credentials, query or fragment').default('http://localhost:11434'),
+    LOCAL_LLM_BASE_URL: z
+      .url({ protocol: /^https?$/ })
+      .refine((value) => {
+        const url = URL.parse(value);
+        return url && !url.username && !url.password && !url.search && !url.hash;
+      }, 'Expected an HTTP(S) endpoint without credentials, query or fragment')
+      .default('http://localhost:11434'),
     LOCAL_LLM_MODEL: optional,
     LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).max(300000).default(90000),
     LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(1).max(32000).default(2000),
@@ -86,9 +97,15 @@ const schema = z
     BOSS_WHATSAPP_IDS: csv.pipe(z.array(z.string().regex(/^\d+@(s\.whatsapp\.net|lid)$/))),
     GITHUB_PROJECT_IDS: csv.pipe(z.array(z.string().regex(/^[A-Za-z0-9_-]+$/)).max(20)),
     GITHUB_USERNAME: optional,
-    WAKE_UP_TIME: z.preprocess((v) => v === '' ? undefined : v, z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional()),
+    WAKE_UP_TIME: z.preprocess(
+      (v) => (v === '' ? undefined : v),
+      z
+        .string()
+        .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+        .optional(),
+    ),
     VOICE_PROVIDER: z.enum(['openai', 'edge']).default('openai'),
-    EDGE_TTS_VOICE: z.string().default('en-US-AriaNeural'),
+    EDGE_TTS_VOICE: optional,
     WHISPER_MODEL: z.string().min(1).default('base'),
     VOICE_PYTHON: z.string().min(1).default('python3'),
     ENABLE_GMAIL: bool.optional(),
@@ -150,30 +167,61 @@ const schema = z
         if (!env[key])
           ctx.addIssue({ code: 'custom', path: [key], message: 'Required for enabled feature' });
     };
-    if (env.LLM_PROVIDER==='openai') requireFields(['OPENAI_API_KEY','OPENAI_MODEL']);
-    if (env.LLM_PROVIDER==='groq') requireFields(['GROQ_API_KEY','GROQ_MODEL']);
-    if (env.LLM_PROVIDER==='local') requireFields(['LOCAL_LLM_MODEL']);
-    const tts=env.TTS_PROVIDER ?? env.VOICE_PROVIDER;
-    const voiceIssue=(key:string)=>ctx.addIssue({code:'custom',path:[key],message:'Invalid speech privacy or fallback configuration'});
-    if(env.ENABLE_VOICE_INPUT){
-      const ids=[env.STT_PROVIDER,env.STT_FALLBACK_PROVIDER];
-      if(ids.includes('whisper-local'))requireFields(['WHISPER_MODEL_PATH']);
-      if(ids.includes('groq'))requireFields(['GROQ_STT_API_KEY']);
-      if(env.SPEECH_LOCAL_ONLY && ids.includes('groq') || env.STT_FALLBACK_PROVIDER===env.STT_PROVIDER || env.STT_FALLBACK_PROVIDER==='groq' && !env.ALLOW_CLOUD_AUDIO_FALLBACK)voiceIssue('STT_PROVIDER');
+    if (env.LLM_PROVIDER === 'openai') requireFields(['OPENAI_API_KEY', 'OPENAI_MODEL']);
+    if (env.LLM_PROVIDER === 'groq') requireFields(['GROQ_API_KEY', 'GROQ_MODEL']);
+    if (env.LLM_PROVIDER === 'local') requireFields(['LOCAL_LLM_MODEL']);
+    const tts = env.TTS_PROVIDER ?? env.VOICE_PROVIDER;
+    const voiceIssue = (key: string) =>
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message: 'Invalid speech privacy or fallback configuration',
+      });
+    if (env.ENABLE_VOICE_INPUT) {
+      const ids = [env.STT_PROVIDER, env.STT_FALLBACK_PROVIDER];
+      if (ids.includes('whisper-local')) requireFields(['WHISPER_MODEL_PATH']);
+      if (ids.includes('groq')) requireFields(['GROQ_STT_API_KEY']);
+      if (
+        (env.SPEECH_LOCAL_ONLY && ids.includes('groq')) ||
+        env.STT_FALLBACK_PROVIDER === env.STT_PROVIDER ||
+        (env.STT_FALLBACK_PROVIDER === 'groq' && !env.ALLOW_CLOUD_AUDIO_FALLBACK)
+      )
+        voiceIssue('STT_PROVIDER');
     }
-    const replies=env.ENABLE_VOICE_REPLIES ?? (env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice');
-    if(!replies && env.VOICE_REPLY_MODE==='always_voice')voiceIssue('VOICE_REPLY_MODE');
-    if(env.ENABLE_VOICE_BRIEFINGS || replies){
-      const ids=[tts,env.TTS_FALLBACK_PROVIDER];
-      if(ids.includes('piper'))requireFields(['PIPER_MODEL_PATH']);
-      if(ids.includes('openai'))requireFields(['OPENAI_API_KEY','OPENAI_TTS_MODEL','OPENAI_TTS_VOICE']);
-      if(env.SPEECH_LOCAL_ONLY && ids.some(id=>id && id!=='piper') || env.TTS_FALLBACK_PROVIDER===tts || env.TTS_FALLBACK_PROVIDER && env.TTS_FALLBACK_PROVIDER!=='piper' && !env.ALLOW_CLOUD_TEXT_FALLBACK)voiceIssue('TTS_PROVIDER');
+    const replies =
+      env.ENABLE_VOICE_REPLIES ??
+      (env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE === 'always_voice');
+    if (!replies && env.VOICE_REPLY_MODE === 'always_voice') voiceIssue('VOICE_REPLY_MODE');
+    if (env.ENABLE_VOICE_BRIEFINGS || replies) {
+      const ids = [tts, env.TTS_FALLBACK_PROVIDER];
+      if (ids.includes('edge')) requireFields(['EDGE_TTS_VOICE']);
+      if (ids.includes('piper')) requireFields(['PIPER_MODEL_PATH']);
+      if (ids.includes('openai'))
+        requireFields(['OPENAI_API_KEY', 'OPENAI_TTS_MODEL', 'OPENAI_TTS_VOICE']);
+      if (
+        (env.SPEECH_LOCAL_ONLY && ids.some((id) => id && id !== 'piper')) ||
+        env.TTS_FALLBACK_PROVIDER === tts ||
+        (env.TTS_FALLBACK_PROVIDER &&
+          env.TTS_FALLBACK_PROVIDER !== 'piper' &&
+          !env.ALLOW_CLOUD_TEXT_FALLBACK)
+      )
+        voiceIssue('TTS_PROVIDER');
     }
     if (env.ENABLE_ICLOUD) {
       requireFields(['ICLOUD_EMAIL', 'ICLOUD_APP_PASSWORD']);
-      if (!z.email().safeParse(env.ICLOUD_EMAIL).success) ctx.addIssue({code:'custom', path:['ICLOUD_EMAIL'], message:'Expected mailbox address'});
+      if (!z.email().safeParse(env.ICLOUD_EMAIL).success)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ICLOUD_EMAIL'],
+          message: 'Expected mailbox address',
+        });
     }
-    if (env.ENABLE_WHATSAPP && !/^[a-fA-F0-9]{64}$/.test(env.ENCRYPTION_KEY ?? '')) ctx.addIssue({code:'custom',path:['ENCRYPTION_KEY'],message:'Expected 32-byte hex key for session encryption'});
+    if (env.ENABLE_WHATSAPP && !/^[a-fA-F0-9]{64}$/.test(env.ENCRYPTION_KEY ?? ''))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ENCRYPTION_KEY'],
+        message: 'Expected 32-byte hex key for session encryption',
+      });
     if (env.TELEGRAM_MODE === 'webhook') {
       requireFields(['TELEGRAM_WEBHOOK_URL', 'TELEGRAM_WEBHOOK_SECRET']);
       if (!callbackUrl(env.TELEGRAM_WEBHOOK_URL, '/webhooks/telegram', false))
@@ -246,7 +294,9 @@ export function parseEnv(input: NodeJS.ProcessEnv) {
   const env = schema.parse(input);
   return {
     ...env,
-    ENABLE_VOICE_REPLIES: env.ENABLE_VOICE_REPLIES ?? (env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice'),
+    ENABLE_VOICE_REPLIES:
+      env.ENABLE_VOICE_REPLIES ??
+      (env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE === 'always_voice'),
     ENABLE_GMAIL:
       env.ENABLE_GMAIL ??
       Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REDIRECT_URI),

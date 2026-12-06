@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {speechReadiness} from '../voice/diagnostics.js';
+import { speechReadiness, probeVoiceState } from '../voice/diagnostics.js';
 import mongoose from 'mongoose';
 import { Redis } from 'ioredis';
 import { Telegram } from 'telegraf';
@@ -10,7 +10,7 @@ import { BriefingService } from '../ai/briefing.service.js';
 import { AppError } from '../utils/errors.js';
 
 export interface SmokeResult {
-  check: 'configuration' | 'mongodb' | 'redis' | 'telegram' | 'reasoning';
+  check: 'configuration' | 'mongodb' | 'redis' | 'telegram' | 'reasoning' | 'voice';
   status: 'PASS' | 'FAIL' | 'SKIP';
   detail: string;
 }
@@ -195,12 +195,12 @@ export async function runSmokeChecks(
       })),
     ];
   }
-  const speech=await speechReadiness(env);
+  const speech = await speechReadiness(env);
   const results: SmokeResult[] = [
     {
       check: 'configuration',
-      status: speech.ok?'PASS':'FAIL',
-      detail: `Reasoning ${env.LLM_PROVIDER}; STT ${env.ENABLE_VOICE_INPUT?env.STT_PROVIDER:'disabled'}; TTS ${env.TTS_PROVIDER??env.VOICE_PROVIDER}. ${speech.detail}. Configuration valid. Gmail ${env.ENABLE_GMAIL ? 'enabled' : 'disabled'}; GitHub ${env.ENABLE_GITHUB ? 'enabled' : 'disabled'}; neither connector is contacted by this smoke test.`,
+      status: speech.ok ? 'PASS' : 'FAIL',
+      detail: `Reasoning ${env.LLM_PROVIDER}; STT ${env.ENABLE_VOICE_INPUT ? env.STT_PROVIDER : 'disabled'}; TTS ${env.TTS_PROVIDER ?? env.VOICE_PROVIDER}. ${speech.detail}. Configuration valid. Gmail ${env.ENABLE_GMAIL ? 'enabled' : 'disabled'}; GitHub ${env.ENABLE_GITHUB ? 'enabled' : 'disabled'}; neither connector is contacted by this smoke test.`,
     },
   ];
   for (const check of ['mongodb', 'redis', 'telegram', 'reasoning'] as const) {
@@ -217,6 +217,17 @@ export async function runSmokeChecks(
       results.push({ check, status: 'PASS', detail: success[check] });
     } catch (error) {
       results.push({ check, status: 'FAIL', detail: smokeFailure(check, error) });
+    }
+  }
+  if (env.ENABLE_VOICE_INPUT || env.ENABLE_VOICE_REPLIES) {
+    try {
+      results.push({ check: 'voice', status: 'PASS', detail: await probeVoiceState(env) });
+    } catch {
+      results.push({
+        check: 'voice',
+        status: 'FAIL',
+        detail: 'Voice state unavailable in MongoDB.',
+      });
     }
   }
   return results;

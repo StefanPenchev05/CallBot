@@ -1,4 +1,4 @@
-import {chiefIdentity} from './personality.js';
+import { chiefIdentity } from './personality.js';
 import { z } from 'zod';
 import type { LlmProvider } from './providers/llm.types.js';
 import { briefingSchema, validateBriefing, type BriefingContent } from './briefing.schema.js';

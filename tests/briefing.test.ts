@@ -81,6 +81,21 @@ describe('briefing pipeline', () => {
     await expect(service.generate([event], [])).rejects.toThrow('INVALID_AI_BRIEFING');
     expect(create).toHaveBeenCalledTimes(2);
   });
+  it('retries synthesis independently after confirmed text', async () => {
+    const { deps, b } = fixture();
+    deps.voice = {
+      generate: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(Buffer.from('fixture')),
+    };
+    await processBriefing('job', deps);
+    expect(b.audioStatus).toBe('delivered');
+    expect(deps.voice.generate).toHaveBeenCalledTimes(2);
+    expect(deps.delivery.text).toHaveBeenCalledOnce();
+    expect(deps.generator.generate).toHaveBeenCalledOnce();
+    expect(deps.delivery.voice).toHaveBeenCalledOnce();
+  });
   it('keeps events unreported when text delivery fails', async () => {
     const { deps, b } = fixture();
     vi.mocked(deps.delivery.text).mockRejectedValue(new Error('offline'));

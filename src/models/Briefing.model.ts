@@ -12,7 +12,7 @@ export interface BriefingRecord {
   spokenScript?: string;
   generationStatus: 'pending' | 'generated' | 'failed';
   deliveryStatus: 'pending' | 'delivering' | 'failed' | 'delivered';
-  audioStatus: 'disabled' | 'pending' | 'delivered' | 'failed'|'sending'|'delivery_unknown';
+  audioStatus: 'disabled' | 'pending' | 'delivered' | 'failed' | 'sending' | 'delivery_unknown';
   lastError?: string;
   createdAt: Date;
   completedAt?: Date;

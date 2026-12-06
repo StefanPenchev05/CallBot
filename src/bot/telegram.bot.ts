@@ -1,4 +1,4 @@
-import type {Incoming} from '../voice/conversation.js';
+import type { Incoming } from '../voice/conversation.js';
 import type { Command } from '../conversation/session.service.js';
 import { Telegraf } from 'telegraf';
 import type { Env } from '../config/env.js';
@@ -8,8 +8,8 @@ import { logger } from '../utils/logger.js';
 import { splitText } from '../delivery/telegram.delivery.js';
 import { AppError, errorInfo } from '../utils/errors.js';
 export interface BotServices {
-  turn?(actor:Actor,input:Incoming):Promise<string|undefined>;
-  cancel?(id:number):Promise<void>;
+  turn?(actor: Actor, input: Incoming): Promise<string | undefined>;
+  cancel?(id: number): Promise<void>;
   status(): Promise<string>;
   brief(updateId: number): Promise<void>;
   session(cmd: Command, actor: Actor, id: number): Promise<string>;
@@ -20,7 +20,10 @@ const HELP =
   'Chief — your private assistant\n/new — start a fresh session\n/end — close the session\n/session — show session status\n/start — initialize\n/brief — request a briefing\n/status — sources, monitoring and next automatic briefing\n/help — commands\n/connect_gmail — authorize your configured Gmail account\nAsk a question in plain text. Tools are read-only. Voice briefings use an AI-generated voice.';
 export function createBot(env: Env, services: BotServices) {
   const bot = new Telegraf(env.TELEGRAM_BOT_TOKEN, { handlerTimeout: env.LLM_TIMEOUT_MS + 30000 });
-  const help=services.turn?HELP+'\n/voice — spoken replies\n/text — written replies\n/transcript — toggle accompanying text\n/cancel — cancel pending turns':HELP;
+  const help = services.turn
+    ? HELP +
+      '\n/voice — spoken replies\n/text — written replies\n/transcript — toggle accompanying text\n/cancel — cancel pending turns'
+    : HELP;
   bot.use(ownerAuth(env.TELEGRAM_OWNER_ID));
   bot.start(async (ctx) => {
     await Preference.updateOne(
@@ -55,7 +58,7 @@ export function createBot(env: Env, services: BotServices) {
   });
   for (const command of ['new', 'end', 'session'] as const) {
     bot.command(command, async (ctx) => {
-      if(command!=='session')await services.cancel?.(ctx.message.message_id);
+      if (command !== 'session') await services.cancel?.(ctx.message.message_id);
       return ctx.reply(
         await services.session(
           command,
@@ -65,27 +68,73 @@ export function createBot(env: Env, services: BotServices) {
       );
     });
   }
-  for(const cmd of ['voice','text','transcript','cancel'] as const){
-    bot.command(cmd,async ctx=>{
-      if(!services.turn)return ctx.reply('Conversational speech is disabled.');
-      if(cmd==='voice' && !env.ENABLE_VOICE_REPLIES)return ctx.reply('Speech synthesis for replies is disabled.');
-      if(cmd==='cancel'){await services.cancel?.(ctx.message.message_id);return ctx.reply('Cancelled pending earlier turns.');}
-      const ownerId=env.TELEGRAM_OWNER_ID;
-      const pref=await Preference.findOneAndUpdate({ownerId,$or:[{lastVoiceSetting:{$exists:false}},{lastVoiceSetting:{$lt:ctx.message.message_id}}]},[{$set:{lastVoiceSetting:ctx.message.message_id,...(cmd==='transcript'?{accompanyingText:{$not:[{$ifNull:['$accompanyingText',false]}]}}:{replyMode:cmd==='voice'?'always_voice':'text_only'})}}],{updatePipeline:true,returnDocument:'after'}).lean();
-      if(!pref)return ctx.reply(await Preference.exists({ownerId})?'Setting already handled.':'Please send /start first.');
-      return ctx.reply(cmd==='transcript'?'Accompanying text '+(pref.accompanyingText?'enabled.':'disabled.'):'Reply mode: '+pref.replyMode);
+  for (const cmd of ['voice', 'text', 'transcript', 'cancel'] as const) {
+    bot.command(cmd, async (ctx) => {
+      if (!services.turn) return ctx.reply('Conversational speech is disabled.');
+      if (cmd === 'voice' && !env.ENABLE_VOICE_REPLIES)
+        return ctx.reply('Speech synthesis for replies is disabled.');
+      if (cmd === 'cancel') {
+        await services.cancel?.(ctx.message.message_id);
+        return ctx.reply('Cancelled pending earlier turns.');
+      }
+      const ownerId = env.TELEGRAM_OWNER_ID;
+      const pref = await Preference.findOneAndUpdate(
+        {
+          ownerId,
+          $or: [
+            { lastVoiceSetting: { $exists: false } },
+            { lastVoiceSetting: { $lt: ctx.message.message_id } },
+          ],
+        },
+        [
+          {
+            $set: {
+              lastVoiceSetting: ctx.message.message_id,
+              ...(cmd === 'transcript'
+                ? { accompanyingText: { $not: [{ $ifNull: ['$accompanyingText', false] }] } }
+                : { replyMode: cmd === 'voice' ? 'always_voice' : 'text_only' }),
+            },
+          },
+        ],
+        { updatePipeline: true, returnDocument: 'after' },
+      ).lean();
+      if (!pref)
+        return ctx.reply(
+          (await Preference.exists({ ownerId }))
+            ? 'Setting already handled.'
+            : 'Please send /start first.',
+        );
+      return ctx.reply(
+        cmd === 'transcript'
+          ? 'Accompanying text ' + (pref.accompanyingText ? 'enabled.' : 'disabled.')
+          : 'Reply mode: ' + pref.replyMode,
+      );
     });
   }
-  bot.on(['voice','audio'],async ctx=>{
-    if(!services.turn || !env.ENABLE_VOICE_INPUT)return ctx.reply('Voice input is disabled. Please use text.');
-    const clip='voice' in ctx.message?ctx.message.voice:ctx.message.audio;
-    const result=await services.turn({userId:ctx.from.id,chatId:ctx.chat.id,chatType:ctx.chat.type},{id:ctx.message.message_id,updateId:ctx.update.update_id,fileId:clip.file_id,seconds:clip.duration,bytes:clip.file_size});
-    if(result)await ctx.reply(result);
+  bot.on(['voice', 'audio'], async (ctx) => {
+    if (!services.turn || !env.ENABLE_VOICE_INPUT)
+      return ctx.reply('Voice input is disabled. Please use text.');
+    const clip = 'voice' in ctx.message ? ctx.message.voice : ctx.message.audio;
+    const result = await services.turn(
+      { userId: ctx.from.id, chatId: ctx.chat.id, chatType: ctx.chat.type },
+      {
+        id: ctx.message.message_id,
+        updateId: ctx.update.update_id,
+        fileId: clip.file_id,
+        seconds: clip.duration,
+        bytes: clip.file_size,
+      },
+    );
+    if (result) await ctx.reply(result);
   });
   bot.on('text', async (ctx) => {
-    if(services.turn){
-      const result=await services.turn({userId:ctx.from.id,chatId:ctx.chat.id,chatType:ctx.chat.type},{id:ctx.message.message_id,updateId:ctx.update.update_id,text:ctx.message.text});
-      if(result)await ctx.reply(result);return;
+    if (services.turn) {
+      const result = await services.turn(
+        { userId: ctx.from.id, chatId: ctx.chat.id, chatType: ctx.chat.type },
+        { id: ctx.message.message_id, updateId: ctx.update.update_id, text: ctx.message.text },
+      );
+      if (result) await ctx.reply(result);
+      return;
     }
     const answer = await services.chat(
       ctx.message.text.slice(0, 8000),

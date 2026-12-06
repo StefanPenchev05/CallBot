@@ -6,13 +6,16 @@ export class VoiceService {
     private readonly model: string,
     private readonly voice: string,
   ) {}
-  async generate(script: string, signal?:AbortSignal) {
-    const response = await this.client.audio.speech.create({
-      model: this.model,
-      voice: this.voice,
-      input: script.slice(0, 4000),
-      response_format: 'mp3',
-    },...(signal?[{signal}]:[]));
+  async generate(script: string, signal?: AbortSignal) {
+    const response = await this.client.audio.speech.create(
+      {
+        model: this.model,
+        voice: this.voice,
+        input: script.slice(0, 4000),
+        response_format: 'mp3',
+      },
+      ...(signal ? [{ signal }] : []),
+    );
     const audio = Buffer.from(await response.arrayBuffer());
     // Telegram sendVoice accepts MP3. Verify encoding rather than relabeling bytes.
     const mp3 =

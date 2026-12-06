@@ -2,6 +2,10 @@
 
 A private, single-owner Telegram assistant that summarizes persisted Gmail, GitHub and application-health events with your selected reasoning provider. It sends text briefings, optionally adds an AI-generated voice message, and answers follow-up questions through six read-only tools.
 
+## Two-way voice
+
+Chief can receive Telegram voice notes and audio files and answer with speech in the same persistent session as text. Conversation speech is opt-in. The setup guide covers local Whisper.cpp and Piper, Groq transcription, Edge and OpenAI speech, reply modes, interruption and recovery. [Voice setup and acceptance tests](docs/voice.md)
+
 ## Quick start
 
 Requires Node.js 22.13+ (Node 24 also works), npm, and Docker Compose. No external credentials are needed for unit tests. Running the bot requires a Telegram bot token and a configured reasoning provider.
@@ -280,7 +284,7 @@ Manual and scheduled briefings share a queue with global concurrency one. Each j
 
 Event selection takes the oldest 100 unreported events detected by the window end, including backlog older than the preceding interval. The window start expands to cover carryover events. Remaining events wait for the next run. A frozen snapshot records selected IDs and source synchronization status. AI output is checked against a strict Zod schema, rejects invented/wrong-source IDs, and must reference every selected event. Invalid output is retried once. All external content is explicitly treated as untrusted data. Source/health observations are also rendered deterministically in the text report so failed, disabled or stale sources are never silently represented as no updates. The model still generates prose; schema/reference checks cannot mathematically prove every sentence's factual accuracy.
 
-A completed text report is the **acknowledgement boundary**. Each Telegram-sized text part has its own durable delivery record and attempt log. Failed generation or delivery does not acknowledge events. Retries reuse generated text and skip confirmed parts. Once all text parts are confirmed, events are acknowledged idempotently; then optional voice is attempted. Voice failure is terminal for that briefing, recorded in `audioStatus`, and does not trigger an automatic voice retry. A future voice retry feature should reuse the same ledger.
+A completed text report is the **acknowledgement boundary**. Each Telegram-sized text part has its own durable delivery record and attempt log. Failed generation or delivery does not acknowledge events. Retries reuse generated text and skip confirmed parts. Once all text parts are confirmed, events are acknowledged idempotently; then optional voice is attempted. Eligible synthesis failures get a bounded independent retry. Failed synthesis and unconfirmed audio delivery have distinct terminal states. Confirmed text remains acknowledged.
 
 There is an unavoidable at-least-once delivery gap: Telegram can accept a message and the process can crash before MongoDB records the returned message ID. Telegram offers no application idempotency key for `sendMessage`/`sendVoice`; retrying an unconfirmed attempt may duplicate that part. BullMQ locks/global concurrency prevent normal overlap but cannot provide exactly-once external delivery after lock loss, network partitions or process stalls. Prefer a single application replica for v1. Confirmed parts are never intentionally resent.
 
