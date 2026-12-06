@@ -131,6 +131,10 @@ export class EventBridge implements DotBridge {
         { $set: { subscription: sub.identity } },
       );
       const url = this.destination(unwrap(sub.destination));
+      await DotReceipt.updateOne(
+        { _id: record._id, eventStartedAt: null },
+        { $set: { eventStartedAt: new Date() } },
+      );
       let res;
       try {
         res = await this.post(
@@ -150,6 +154,10 @@ export class EventBridge implements DotBridge {
         break;
       }
       if (res.status >= 200 && res.status < 300) {
+        await DotReceipt.updateOne(
+          { _id: record._id, acknowledgedAt: null },
+          { $set: { acknowledgedAt: new Date() } },
+        );
         await DotReceipt.updateOne(
           { owner: this.owner, id: input.requestId, state: 'pending' },
           { $set: { state: 'accepted' } },
@@ -200,7 +208,7 @@ export class EventBridge implements DotBridge {
     if (r.answer === answer) return { id, status: 'received' };
     const write = await DotReceipt.updateOne(
       { _id: r._id, state: { $in: ['pending', 'accepted'] } },
-      { $set: { answer, state: 'answered' } },
+      { $set: { answer, state: 'answered', replyAt: new Date() } },
     );
     if (!write.modifiedCount) throw new AppError('DOT_REPLY_CONFLICT');
     return { id, status: 'received' };
@@ -278,6 +286,7 @@ export function dotResponder(
           {
             $setOnInsert: {
               kind: 'turn',
+              transportId,
               session: session._id,
               sequence: user.sequence,
               state: 'pending',

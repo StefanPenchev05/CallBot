@@ -10,6 +10,7 @@ export const dotConfig = {
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  DOT_MCP_LOCAL_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   DOT_MCP_RESOURCE: https,
   DOT_OAUTH_ISSUER: https,
   DOT_OAUTH_JWKS_URL: https,

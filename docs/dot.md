@@ -2,6 +2,8 @@
 
 Chief is the owner's personal ChatGPT Dot. Chief prepares briefings and handles reasoning, personal memory, planning, research and authorized connected apps. CallBot owns Telegram authentication, speech conversion, local conversation records, delivery and custom endpoints. Its MongoDB session is an operational record. It does not import, replicate or grant access to personal Dot memory.
 
+For the EU Auth0 setup, isolated tunnel listener, local startup commands and live evidence collection, see the [Phase 2.5 acceptance runbook](dot-acceptance.md).
+
 ## Supported communication paths
 
 | Direction | Supported mechanism | What CallBot can verify |

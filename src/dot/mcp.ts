@@ -26,6 +26,7 @@ const describe = (
 ) => ({
   name,
   description,
+  securitySchemes: [{ type: 'oauth2', scopes: [scope] }],
   inputSchema: z.toJSONSchema(schema),
   annotations: {
     readOnlyHint,
@@ -54,6 +55,11 @@ const catalog = [
     true,
   ),
 ];
+// This is the entire HTTP surface reachable through the acceptance tunnel.
+export function dotIngress(router: express.Router) {
+  return express().set('env', 'production').disable('x-powered-by').use(router);
+}
+
 export function dotMcp(
   env: Env,
   bridge: EventBridge,

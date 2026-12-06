@@ -6,7 +6,7 @@ import { generateKeyPair, SignJWT } from 'jose';
 import { randomUUID, createHmac } from 'node:crypto';
 import { parseEnv } from '../src/config/env.js';
 import { createApp } from '../src/app.js';
-import { dotMcp } from '../src/dot/mcp.js';
+import { dotIngress, dotMcp } from '../src/dot/mcp.js';
 import { dotResponder, EventBridge, eventName } from '../src/dot/bridge.js';
 import { DotReceipt, DotSubscription } from '../src/dot/models.js';
 import { Conversation } from '../src/models/Conversation.model.js';
@@ -81,6 +81,11 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
         eventId = data.data.requestId;
         return { status: 202, body: '' };
       });
+      const ingress = dotIngress(dotMcp(env, bridge, async () => keys.publicKey));
+      for (const path of ['/health/ready', '/health/live', '/webhooks/telegram', '/.env', '/ui']) {
+        expect((await request(ingress).get(path)).status).toBe(404);
+      }
+      expect((await request(ingress).post('/mcp')).status).toBe(401);
       const app = createApp({
         ready: async () => true,
         dotRouter: dotMcp(env, bridge, async () => keys.publicKey),
@@ -98,6 +103,13 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
       expect(
         (await rpc('initialize', { protocolVersion: '2025-03-26' })).body.result.capabilities,
       ).toHaveProperty('events');
+      expect(
+        (await request(app).get('/.well-known/oauth-protected-resource/mcp')).body.resource,
+      ).toBe(env.DOT_MCP_RESOURCE);
+      expect(
+        (await rpc('tools/list')).body.result.tools.map((tool: { name: string }) => tool.name),
+      ).toEqual(['send_test_notification', 'return_turn_response', 'delivery_status']);
+      expect((await rpc('events/list')).body.result.events[0].name).toBe(eventName);
       const invoke = (name: string, args: object) => rpc('tools/call', { name, arguments: args });
       const args = { requestId: 'synthetic-test' };
       await invoke('send_test_notification', args);
@@ -129,6 +141,13 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
         ).body.result,
       ).toBeTruthy();
       expect(await result).toBe('synthetic Dot fixture answer');
+      const timing = await DotReceipt.findOne({ id: eventId }).lean();
+      expect(timing).toMatchObject({
+        transportId: '15',
+        eventStartedAt: expect.any(Date),
+        acknowledgedAt: expect.any(Date),
+        replyAt: expect.any(Date),
+      });
       expect((await StoredMessage.findOne({ ownerId: 13, role: 'assistant' }))?.model).toBe(
         'personal-dot',
       );

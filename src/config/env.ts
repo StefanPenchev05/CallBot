@@ -175,7 +175,7 @@ const schema = z
     if (env.LLM_PROVIDER === 'local') requireFields(['LOCAL_LLM_MODEL']);
     }
     if(env.ENABLE_DOT_MCP){
-      requireFields(['DOT_MCP_RESOURCE','DOT_OAUTH_ISSUER','DOT_OAUTH_JWKS_URL','DOT_OAUTH_SUBJECT','DOT_CALLBACK_ORIGIN','ENCRYPTION_KEY']);
+      requireFields(['DOT_MCP_RESOURCE','DOT_OAUTH_ISSUER','DOT_OAUTH_JWKS_URL','DOT_OAUTH_SUBJECT','ENCRYPTION_KEY']);
       if(env.DOT_MCP_RESOURCE && new URL('/mcp', env.DOT_MCP_RESOURCE).href!==env.DOT_MCP_RESOURCE)ctx.addIssue({code:'custom',path:['DOT_MCP_RESOURCE'],message:'Expected canonical HTTPS /mcp URL'});
       if(env.DOT_CALLBACK_ORIGIN && new URL(env.DOT_CALLBACK_ORIGIN).origin!==env.DOT_CALLBACK_ORIGIN)ctx.addIssue({code:'custom',path:['DOT_CALLBACK_ORIGIN'],message:'Expected an exact HTTPS origin'});
       if(!/^[a-f0-9]{64}$/i.test(env.ENCRYPTION_KEY??''))ctx.addIssue({code:'custom',path:['ENCRYPTION_KEY'],message:'32-byte hex key required'});

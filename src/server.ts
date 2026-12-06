@@ -20,7 +20,7 @@ import { Conversation } from './models/Conversation.model.js';
 import { StoredMessage } from './models/Message.model.js';
 import { SessionService } from './conversation/session.service.js';
 import { EventBridge, dotResponder } from './dot/bridge.js';
-import { dotMcp } from './dot/mcp.js';
+import { dotIngress, dotMcp } from './dot/mcp.js';
 import { DotReceipt, DotSubscription } from './dot/models.js';
 import { createProvider } from './ai/providers/provider.factory.js';
 import { BriefingService } from './ai/briefing.service.js';
@@ -204,8 +204,9 @@ async function main() {
   );
   let stopping = false;
   let telegramReady = false;
+  const router = bridge ? dotMcp(env, bridge) : undefined;
   const app = createApp({
-    dotRouter: bridge ? dotMcp(env, bridge) : undefined,
+    dotRouter: env.DOT_MCP_LOCAL_PORT ? undefined : router,
     githubRouter:
       github && env.GITHUB_WEBHOOK_SECRET
         ? githubRouter(env.GITHUB_WEBHOOK_SECRET, env.GITHUB_REPOSITORIES, events)
@@ -228,12 +229,24 @@ async function main() {
           }
         : undefined,
   });
-  const server = app.listen(env.PORT, () => logger.info({ port: env.PORT }, 'CallBot listening'));
+  // A local tunnel profile gets a dedicated MCP listener with no operational routes.
+  const mcpServer =
+    router && env.DOT_MCP_LOCAL_PORT
+      ? dotIngress(router).listen(env.DOT_MCP_LOCAL_PORT, '127.0.0.1')
+      : undefined;
+  const server = app.listen(
+    { port: env.PORT, host: env.DOT_MCP_LOCAL_PORT ? '127.0.0.1' : undefined },
+    () => logger.info({ port: env.PORT }, 'CallBot listening'),
+  );
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
     const deadline = setTimeout(() => process.exit(1), 25_000).unref();
-    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    const closed = Promise.all(
+      [server, ...(mcpServer ? [mcpServer] : [])].map(
+        (listener) => new Promise<void>((resolve) => listener.close(() => resolve())),
+      ),
+    );
     try {
       bot.stop();
     } catch {
