@@ -6,7 +6,9 @@ import {AppError} from '../utils/errors.js';
 export async function run(exe:string,args:string[],input:Buffer,limit:number,signal:AbortSignal){
  signal.throwIfAborted();
  return new Promise<Buffer>((resolve,reject)=>{
- const child=spawn(exe,args,{stdio:['pipe','pipe','ignore'],env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OMP_NUM_THREADS:'2',OPENBLAS_NUM_THREADS:'1'}});
+ const linux=process.platform==='linux';
+ // Bound virtual memory, generated files and core dumps for native media processes.
+ const child=spawn(linux?'/usr/bin/prlimit':exe,linux?['--as=4294967296','--fsize=50000000','--core=0','--',exe,...args]:args,{stdio:['pipe','pipe','ignore'],env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OMP_NUM_THREADS:'2',OPENBLAS_NUM_THREADS:'1'}});
  let bytes=0;const chunks:Buffer[]=[];
  const stop=()=>{child.kill('SIGKILL')};signal.addEventListener('abort',stop,{once:true});
  child.stdout.on('data',(b:Buffer)=>{bytes+=b.length;if(bytes>limit)stop();else chunks.push(b)});

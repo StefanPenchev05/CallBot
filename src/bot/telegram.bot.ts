@@ -68,6 +68,7 @@ export function createBot(env: Env, services: BotServices) {
   for(const cmd of ['voice','text','transcript','cancel'] as const){
     bot.command(cmd,async ctx=>{
       if(!services.turn)return ctx.reply('Conversational speech is disabled.');
+      if(cmd==='voice' && !env.ENABLE_VOICE_REPLIES)return ctx.reply('Speech synthesis for replies is disabled.');
       if(cmd==='cancel'){await services.cancel?.(ctx.message.message_id);return ctx.reply('Cancelled pending earlier turns.');}
       const ownerId=env.TELEGRAM_OWNER_ID;
       const pref=await Preference.findOneAndUpdate({ownerId,$or:[{lastVoiceSetting:{$exists:false}},{lastVoiceSetting:{$lt:ctx.message.message_id}}]},[{$set:{lastVoiceSetting:ctx.message.message_id,...(cmd==='transcript'?{accompanyingText:{$not:[{$ifNull:['$accompanyingText',false]}]}}:{replyMode:cmd==='voice'?'always_voice':'text_only'})}}],{updatePipeline:true,returnDocument:'after'}).lean();

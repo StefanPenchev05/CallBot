@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {Queue,Worker, type ConnectionOptions} from 'bullmq';
 import {Input,type Telegram} from 'telegraf';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -14,9 +15,10 @@ import {cleanup,download,decode} from './audio.js';
 import {AppError} from '../utils/errors.js';
 import {logger} from '../utils/logger.js';
 const terminal=['completed','failed','cancelled','delivery_unknown'];
-const scrub={text:1,transcript:1,fileId:1} as const;
+const scrub={slot:1,text:1,transcript:1,fileId:1} as const;
 export type Incoming={id:number;updateId:number;text?:string;fileId?:string;seconds?:number;bytes?:number};
 export class VoiceConversation{
+ private stopping=false;
  private current?:{id:number;controller:AbortController;done:Promise<void>};
  private queue:Queue;
  private worker?:Worker;
@@ -30,14 +32,24 @@ export class VoiceConversation{
  this.worker=new Worker(this.queue.name,async(job)=>{if(job.name==='recover')await cleanup(this.env);await this.drain()},{connection,prefix:this.env.QUEUE_PREFIX,concurrency:1});
  this.worker.on('error',()=>logger.error('Voice worker unavailable'));this.worker.on('failed',()=>logger.warn('Voice worker job failed'));
  }
- async close(){this.current?.controller.abort();await this.worker?.close();await this.queue.close()}
+ async close(){this.stopping=true;this.current?.controller.abort();await this.worker?.close();await this.queue.close()}
  async accept(actor:Actor,input:Incoming){
  assertOwner(actor,this.ownerId);const pref=await Preference.findOne({ownerId:this.ownerId}).lean();
  if(!pref)return 'Please send /start first.';
  if(input.fileId && (!this.env.ENABLE_VOICE_INPUT || (input.bytes??0)>this.env.VOICE_MAX_INPUT_BYTES || (input.seconds??0)>this.env.VOICE_MAX_DURATION_SECONDS))return 'Voice input is disabled or this recording exceeds the configured limits. Please use text or a shorter recording.';
  if(input.id<=(pref.cancelThrough??0))return;
- if(await VoiceJob.countDocuments({ownerId:this.ownerId,state:{$nin:terminal}})>=this.env.VOICE_QUEUE_LIMIT)return 'The voice queue is full. Please try again later.';
- await VoiceJob.updateOne({ownerId:this.ownerId,messageId:input.id},{$setOnInsert:{updateId:input.updateId,text:input.text,fileId:input.fileId}},{upsert:true});
+ const identity={ownerId:this.ownerId,messageId:input.id};
+ if(await VoiceJob.exists(identity))return;
+ const claimed=new Set(await VoiceJob.distinct('slot',{ownerId:this.ownerId,slot:{$exists:true}}));
+ let accepted=false;
+ for(let slot=0;slot<this.env.VOICE_QUEUE_LIMIT;slot++){
+   if(claimed.has(slot))continue;
+   try{await VoiceJob.create({...identity,slot,updateId:input.updateId,text:input.text,fileId:input.fileId});accepted=true;break}
+   catch(error){if(!error || typeof error!=='object' || !('code' in error) || error.code!==11000)throw error;
+     if(await VoiceJob.exists(identity))return;
+   }
+ }
+ if(!accepted)return 'The voice queue is full. Please try again later.';
  await this.queue.add('process',{}, {jobId:'wake-'+input.updateId});
  }
  async cancel(id:number){
@@ -51,15 +63,18 @@ export class VoiceConversation{
  private expiry(){return new Date(Date.now()+7*86400000)}
  async status(){
  const ownerId=this.ownerId;const pref=await Preference.findOne({ownerId}).lean();
- const [waiting,failed,lastIn,lastOut,session]=await Promise.all([VoiceJob.countDocuments({ownerId,state:{$nin:terminal}}),VoiceJob.countDocuments({ownerId,state:{$in:['failed','delivery_unknown']}}),VoiceJob.findOne({ownerId,stt:{$exists:true}}).sort({updatedAt:-1}),VoiceJob.findOne({ownerId,tts:{$exists:true}}).sort({updatedAt:-1}),this.sessions.active()]);
- return 'Reasoning '+this.env.LLM_PROVIDER+' | STT '+this.env.STT_PROVIDER+' | TTS '+(this.env.TTS_PROVIDER??this.env.VOICE_PROVIDER)+' | replies '+(pref?.replyMode??this.env.VOICE_REPLY_MODE)+'\nVoice queue: '+waiting+' pending, '+failed+' failed or unconfirmed. Session: '+(session?._id??'inactive')+'\nLast transcription: '+(lastIn?.updatedAt.toISOString()??'none')+' | synthesis: '+(lastOut?.updatedAt.toISOString()??'none');
+ const [waiting,failed,lastIn,lastOut,session]=await Promise.all([VoiceJob.countDocuments({ownerId,state:{$nin:terminal}}),VoiceJob.countDocuments({ownerId,state:{$in:['failed','delivery_unknown']}}),VoiceJob.findOne({ownerId,sttAt:{$exists:true}}).sort({sttAt:-1}),VoiceJob.findOne({ownerId,ttsAt:{$exists:true}}).sort({ttsAt:-1}),this.sessions.active()]);
+ return 'Reasoning '+this.env.LLM_PROVIDER+' | STT '+this.env.STT_PROVIDER+' | TTS '+(this.env.TTS_PROVIDER??this.env.VOICE_PROVIDER)+' | replies '+(pref?.replyMode??this.env.VOICE_REPLY_MODE)+'\nVoice queue: '+waiting+' pending, '+failed+' failed or unconfirmed. Session: '+(session?._id??'inactive')+'\nLast transcription: '+(lastIn?.sttAt?.toISOString()??'none')+' | synthesis: '+(lastOut?.ttsAt?.toISOString()??'none');
  }
  async drain(){
  const ownerId=this.ownerId;
- for(let n=0;n<this.env.VOICE_QUEUE_LIMIT;n++){
+ for(let n=0;n<this.env.VOICE_QUEUE_LIMIT && !this.stopping;n++){
  const job=await VoiceJob.findOne({ownerId,state:{$nin:terminal}}).sort({messageId:1}).lean();
  if(!job)return;
- const key={ownerId,messageId:job.messageId};const live={...key,state:{$nin:terminal}};
+ const key={ownerId,messageId:job.messageId};const runKey=randomUUID();
+ const claimed=await VoiceJob.updateOne({...key,state:job.state,attempts:job.attempts},{$set:{runKey},$inc:{attempts:1}});
+ if(!claimed.modifiedCount)continue;
+ const live={...key,runKey,state:{$nin:terminal}};
  const controller=new AbortController();const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(this.env.VOICE_JOB_TIMEOUT_MS)]);
  const actor={userId:ownerId,chatId:ownerId,chatType:'private'};
  const finish=async(state:string,fault?:string)=>{await VoiceJob.updateOne(live,{$set:{state,fault,expiresAt:this.expiry(),latencyMs:Date.now()-job.createdAt.getTime()},$unset:scrub})};
@@ -68,18 +83,20 @@ export class VoiceConversation{
  if(index<job.part)return;
  await check();
  if(!(await VoiceJob.updateOne({...live,part:index},{$set:{state:'delivering'}})).modifiedCount)throw new AppError('VOICE_CANCELLED');
- await fn();await VoiceJob.updateOne({...key,state:'delivering'},{$set:{state:'response_saved',part:index+1}});
+ await fn();await VoiceJob.updateOne({...key,runKey,state:'delivering'},{$set:{state:'response_saved',part:index+1}});
  };
  const process=async()=>{
  if(job.state==='delivering'){await finish('delivery_unknown');return}
  if(job.attempts>=3){await finish('failed','RETRY_LIMIT');return}
- await VoiceJob.updateOne(live,{$inc:{attempts:1},$set:{waitMs:Date.now()-job.createdAt.getTime()}});
+ await VoiceJob.updateOne(live,{$set:{waitMs:Date.now()-job.createdAt.getTime()}});
  let stage='transcription';
  try{
  await check();
  const pref=await Preference.findOne({ownerId}).lean();
- const mode=pref?.replyMode??this.env.VOICE_REPLY_MODE;
- const speak=mode==='always_voice'||mode==='match_input'&&Boolean(job.fileId);
+ const mode=job.replyMode??pref?.replyMode??this.env.VOICE_REPLY_MODE;
+ const includeText=job.includeText??pref?.accompanyingText??false;
+ await VoiceJob.updateOne(live,{$set:{replyMode:mode,includeText}});
+ const speak=this.env.ENABLE_VOICE_REPLIES && (mode==='always_voice'||mode==='match_input'&&Boolean(job.fileId));
  let text=job.text??job.transcript;
  if(!text && job.fileId){
  await VoiceJob.updateOne(live,{$set:{state:'downloading'}});
@@ -87,8 +104,8 @@ export class VoiceConversation{
  const bytes=await download(url,this.env.TELEGRAM_BOT_TOKEN,this.env.VOICE_MAX_INPUT_BYTES,signal);
  await VoiceJob.updateOne(live,{$set:{state:'transcribing',downloadMs:Date.now()-start}});
  const pcm=await decode(this.env,bytes,signal);
- const result=await this.speech.transcribe(pcm,signal);text=result.text;
- await VoiceJob.updateOne(live,{$set:{transcript:text,stt:result.provider,sttMs:result.milliseconds,duration:pcm.length/32000,state:'transcribed'}});
+ const result=await this.speech.transcribe(pcm,signal,bytes.subarray(0,4).toString()==='OggS'?bytes:undefined);text=result.text;
+ await VoiceJob.updateOne(live,{$set:{transcript:text,stt:result.provider,sttMs:result.milliseconds,sttAt:new Date(),duration:pcm.length/32000,state:'transcribed'}});
  }
  if(!text)throw new AppError('INVALID_TRANSCRIPT');
  await check();stage='reasoning';
@@ -114,17 +131,18 @@ export class VoiceConversation{
  let result;try{result=await this.speech.synthesize(part,signal)}catch(error){
  if(job.attempts===0 && !(error instanceof AppError && error.code==='SPEECH_RATE_LIMITED')){await delay(1000,undefined,{signal});result=await this.speech.synthesize(part,signal)}else throw error
  }
- await VoiceJob.updateOne(live,{$set:{tts:result.provider,ttsMs:result.milliseconds}});
+ await VoiceJob.updateOne(live,{$set:{tts:result.provider,ttsMs:result.milliseconds,ttsAt:new Date()}});
  await send(i,()=>this.telegram.sendVoice(ownerId,Input.fromBuffer(result.audio,'chief.mp3')));
  }
- if(pref?.accompanyingText)await send(parts.length,sendText);
+ if(includeText)await send(parts.length,sendText);
  }else await send(0,sendText);
  await StoredMessage.updateOne({ownerId,transportId:String(job.messageId),role:'assistant'},{$set:{modality:speak?'voice':'text',updateId:job.updateId}});
  await finish('completed');
  }catch{
  const state=await VoiceJob.findOne(key).lean();
- if(!state||terminal.includes(state.state))return;
+ if(!state||state.runKey!==runKey||terminal.includes(state.state))return;
  if(state.state==='delivering'){await finish('delivery_unknown');return}
+ if(this.stopping)return;
  if(controller.signal.aborted || await Preference.exists({ownerId,cancelThrough:{$gte:job.messageId}})){await finish('cancelled');return}
  const stored=stage==='synthesis'?await StoredMessage.findOne({ownerId,transportId:String(job.messageId),role:'assistant'}).lean():null;
  const message=stored?.content??(stage==='transcription'?'I could not transcribe that audio. Please retry or use text.':'I could not complete that request. Your session is available for a retry.');

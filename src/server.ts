@@ -20,6 +20,7 @@ import { StoredMessage } from './models/Message.model.js';
 import { SessionService } from './conversation/session.service.js';
 import { createProvider } from './ai/providers/provider.factory.js';
 import { BriefingService } from './ai/briefing.service.js';
+import {speechReadiness} from './voice/diagnostics.js';
 import {createSpeech} from './voice/speech.js';
 import {VoiceConversation} from './voice/conversation.js';
 import { DeliveryService, MongoDeliveryLedger } from './delivery/delivery.service.js';
@@ -78,7 +79,7 @@ async function main() {
   const speech=createSpeech(env);
   let voice:VoiceConversation|undefined;
   const bot = createBot(env, {
-    turn: env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice' ? (actor,input)=>voice!.accept(actor,input):undefined,
+    turn: env.ENABLE_VOICE_INPUT || env.ENABLE_VOICE_REPLIES ? (actor,input)=>voice!.accept(actor,input):undefined,
     cancel:async(id)=>{await voice?.cancel(id)},
     status: async () => {
       const sources = (await sourceStatuses(env))
@@ -86,7 +87,7 @@ async function main() {
           (s) => `${s.source}: ${s.status}\n${s.detail}\nLast sync: ${s.lastSyncedAt ?? 'never'}`,
         )
         .join('\n\n');
-      return [sources,await describeBriefingSchedule(queues.briefing, env.USER_TIMEZONE),voice?await voice.status():'Reasoning '+env.LLM_PROVIDER+' | conversation speech disabled'].join('\n\n');
+      return [sources,await describeBriefingSchedule(queues.briefing, env.USER_TIMEZONE),voice?await voice.status():'Reasoning '+env.LLM_PROVIDER+' | conversation speech disabled; briefing TTS '+(env.ENABLE_VOICE_BRIEFINGS?(env.TTS_PROVIDER??env.VOICE_PROVIDER):'disabled'),(await speechReadiness(env)).detail].join('\n\n');
     },
     brief: async (updateId) => {
       await queues.briefing.add('manual-briefing', {}, { jobId: `telegram-${updateId}` });
@@ -95,7 +96,7 @@ async function main() {
     session: (cmd, actor, id) => sessions.command(cmd, actor, id),
     gmailLink: oauth ? () => oauth.authorizationLink() : undefined,
   });
-  if(env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice'){
+  if(env.ENABLE_VOICE_INPUT || env.ENABLE_VOICE_REPLIES){
     voice=new VoiceConversation(env,speech,assistant,sessions,bot.telegram,redis);
     await voice.start(workerRedis);
   }

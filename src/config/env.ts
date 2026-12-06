@@ -161,7 +161,9 @@ const schema = z
       if(ids.includes('groq'))requireFields(['GROQ_STT_API_KEY']);
       if(env.SPEECH_LOCAL_ONLY && ids.includes('groq') || env.STT_FALLBACK_PROVIDER===env.STT_PROVIDER || env.STT_FALLBACK_PROVIDER==='groq' && !env.ALLOW_CLOUD_AUDIO_FALLBACK)voiceIssue('STT_PROVIDER');
     }
-    if(env.ENABLE_VOICE_BRIEFINGS || env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice'){
+    const replies=env.ENABLE_VOICE_REPLIES ?? (env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice');
+    if(!replies && env.VOICE_REPLY_MODE==='always_voice')voiceIssue('VOICE_REPLY_MODE');
+    if(env.ENABLE_VOICE_BRIEFINGS || replies){
       const ids=[tts,env.TTS_FALLBACK_PROVIDER];
       if(ids.includes('piper'))requireFields(['PIPER_MODEL_PATH']);
       if(ids.includes('openai'))requireFields(['OPENAI_API_KEY','OPENAI_TTS_MODEL','OPENAI_TTS_VOICE']);
@@ -244,6 +246,7 @@ export function parseEnv(input: NodeJS.ProcessEnv) {
   const env = schema.parse(input);
   return {
     ...env,
+    ENABLE_VOICE_REPLIES: env.ENABLE_VOICE_REPLIES ?? (env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE==='always_voice'),
     ENABLE_GMAIL:
       env.ENABLE_GMAIL ??
       Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REDIRECT_URI),

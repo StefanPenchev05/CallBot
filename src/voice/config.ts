@@ -3,7 +3,7 @@ const flag=z.enum(['true','false']).transform(v=>v==='true');
 const optional=z.preprocess(v=>v===''?undefined:v,z.string().min(1).optional());
 const integer=(min:number,max:number,def:number)=>z.coerce.number().int().min(min).max(max).default(def);
 export const voiceFields={
- ENABLE_VOICE_INPUT:flag.default(false),VOICE_REPLY_MODE:z.enum(['text_only','match_input','always_voice']).default('match_input'),
+ ENABLE_VOICE_REPLIES:flag.optional(),ENABLE_VOICE_INPUT:flag.default(false),VOICE_REPLY_MODE:z.enum(['text_only','match_input','always_voice']).default('match_input'),
  STT_PROVIDER:z.enum(['whisper-local','groq']).default('whisper-local'),TTS_PROVIDER:z.preprocess(v=>v===''?undefined:v,z.enum(['piper','edge','openai']).optional()),
  STT_FALLBACK_PROVIDER:z.preprocess(v=>v===''?undefined:v,z.enum(['whisper-local','groq']).optional()),TTS_FALLBACK_PROVIDER:z.preprocess(v=>v===''?undefined:v,z.enum(['piper','edge','openai']).optional()),
  SPEECH_LOCAL_ONLY:flag.default(false),ALLOW_CLOUD_AUDIO_FALLBACK:flag.default(false),ALLOW_CLOUD_TEXT_FALLBACK:flag.default(false),

@@ -1,7 +1,8 @@
 import type { EventRepository } from '../events/event.repository.js';
 import type { SourceStatus } from '../events/event.types.js';
 import { formatBriefing, type BriefingService } from '../ai/briefing.service.js';
-import type { VoiceService } from '../ai/voice.service.js';
+import {setTimeout as delay} from 'node:timers/promises';
+import {AppError} from '../utils/errors.js';
 import type { DeliveryService } from '../delivery/delivery.service.js';
 import type { BriefingStore } from './briefing.repository.js';
 import { logger } from '../utils/logger.js';
@@ -11,7 +12,7 @@ export interface BriefingDependencies {
   events: Pick<EventRepository, 'unreported' | 'byIds' | 'acknowledge'>;
   generator: Pick<BriefingService, 'generate'>;
   delivery: Pick<DeliveryService, 'text' | 'voice'>;
-  voice?: Pick<VoiceService, 'generate'>;
+  voice?: {generate(text:string):Promise<Buffer>};
   sources(): Promise<SourceStatus[]>;
   chatId: number;
   timezone: string;
@@ -64,16 +65,26 @@ export async function processBriefing(jobKey: string, deps: BriefingDependencies
     });
     throw error;
   }
-  if (deps.voice && b.audioStatus !== 'delivered' && b.audioStatus !== 'failed') {
+  if(b.audioStatus==='sending')await deps.store.update(b.id,{audioStatus:'delivery_unknown'});
+  if (deps.voice && ['disabled','pending'].includes(b.audioStatus)) {
+    let sending=false;
     try {
-      await deps.delivery.voice(b.id, deps.chatId, await deps.voice.generate(b.spokenScript ?? ''));
+      let audio:Buffer;
+      try{audio=await deps.voice.generate(b.spokenScript??'')}catch(error){
+        if(error instanceof AppError && error.code==='SPEECH_RATE_LIMITED')throw error;
+        await delay(500);
+        audio=await deps.voice.generate(b.spokenScript??'');
+      }
+      await deps.store.update(b.id,{audioStatus:'sending'});
+      sending=true;
+      await deps.delivery.voice(b.id, deps.chatId, audio);
       await deps.store.update(b.id, { audioStatus: 'delivered' });
     } catch (error) {
       logger.warn(
         { error: errorInfo(error), briefingId: b.id },
         'Voice delivery failed; text is delivered',
       );
-      await deps.store.update(b.id, { audioStatus: 'failed', lastError: 'VOICE_FAILED' });
+      await deps.store.update(b.id, { audioStatus: sending?'delivery_unknown':'failed', lastError: 'VOICE_FAILED' });
     }
   }
   await deps.store.update(b.id, { completedAt: new Date() });

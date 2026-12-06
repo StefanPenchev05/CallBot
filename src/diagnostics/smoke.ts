@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import {speechReadiness} from '../voice/diagnostics.js';
 import mongoose from 'mongoose';
 import { Redis } from 'ioredis';
 import { Telegram } from 'telegraf';
@@ -194,11 +195,12 @@ export async function runSmokeChecks(
       })),
     ];
   }
+  const speech=await speechReadiness(env);
   const results: SmokeResult[] = [
     {
       check: 'configuration',
-      status: 'PASS',
-      detail: `Configuration valid. Gmail ${env.ENABLE_GMAIL ? 'enabled' : 'disabled'}; GitHub ${env.ENABLE_GITHUB ? 'enabled' : 'disabled'}; neither connector is contacted by this smoke test.`,
+      status: speech.ok?'PASS':'FAIL',
+      detail: `Reasoning ${env.LLM_PROVIDER}; STT ${env.ENABLE_VOICE_INPUT?env.STT_PROVIDER:'disabled'}; TTS ${env.TTS_PROVIDER??env.VOICE_PROVIDER}. ${speech.detail}. Configuration valid. Gmail ${env.ENABLE_GMAIL ? 'enabled' : 'disabled'}; GitHub ${env.ENABLE_GITHUB ? 'enabled' : 'disabled'}; neither connector is contacted by this smoke test.`,
     },
   ];
   for (const check of ['mongodb', 'redis', 'telegram', 'reasoning'] as const) {

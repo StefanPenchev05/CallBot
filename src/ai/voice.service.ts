@@ -12,7 +12,7 @@ export class VoiceService {
       voice: this.voice,
       input: script.slice(0, 4000),
       response_format: 'mp3',
-    },signal?{signal}:undefined);
+    },...(signal?[{signal}]:[]));
     const audio = Buffer.from(await response.arrayBuffer());
     // Telegram sendVoice accepts MP3. Verify encoding rather than relabeling bytes.
     const mp3 =
