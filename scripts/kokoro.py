@@ -1,5 +1,4 @@
 """Offline Kokoro v1.0 worker. Input is UTF-8 text on stdin; output is PCM WAV."""
-import re
 import sys
 import wave
 from pathlib import Path
@@ -27,20 +26,15 @@ def main():
     engine = sherpa.OfflineTts(sherpa.OfflineTtsConfig(model=model, max_num_sentences=1))
     if engine.num_speakers not in (53, 54) or engine.sample_rate != 24000:
         raise ValueError("Unexpected Kokoro model")
-    frames = 0
+    audio = engine.generate(text, sid=SPEAKERS[voice], speed=speed)
+    samples = np.asarray(audio.samples, dtype=np.float32)
+    if samples.size * 2 > 48_000_000:
+        raise ValueError("Speech output exceeds limit")
+    if not samples.size or not np.isfinite(samples).all():
+        raise ValueError("Invalid generated audio")
     with wave.open(output, "wb") as wav:
         wav.setparams((1, 2, engine.sample_rate, 0, "NONE", "PCM"))
-        for index, sentence in enumerate(re.split(r"(?<=[.!?])\s+(?=[A-Z])|\n+", text)):
-            audio = engine.generate(sentence, sid=SPEAKERS[voice], speed=speed)
-            samples = np.asarray(audio.samples, dtype=np.float32)
-            if not samples.size or not np.isfinite(samples).all():
-                raise ValueError("Invalid generated audio")
-            pause = round(engine.sample_rate * 0.23) if index else 0
-            frames += samples.size + pause
-            if frames * 2 > 48_000_000:
-                raise ValueError("Speech output exceeds limit")
-            wav.writeframesraw(bytes(pause * 2))
-            wav.writeframesraw((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+        wav.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
 
 
 if __name__ == "__main__":

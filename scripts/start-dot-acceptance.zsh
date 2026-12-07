@@ -13,7 +13,7 @@ import {parseEnv} from './dist/config/env.js';
 const e=parseEnv(process.env);
 if(e.ASSISTANT_MODE!=='dot'||!e.ENABLE_DOT_MCP||!e.DOT_MCP_LOCAL_PORT||
    e.DOT_MCP_RESOURCE!=='https://'+process.argv[2]+'/mcp'||!e.SPEECH_LOCAL_ONLY||
-   !e.ENABLE_VOICE_INPUT||!e.ENABLE_VOICE_REPLIES||e.STT_PROVIDER!=='whisper-local'||e.TTS_PROVIDER!=='piper'||
+   !e.ENABLE_VOICE_INPUT||!e.ENABLE_VOICE_REPLIES||e.STT_PROVIDER!=='whisper-local'||!['piper','kokoro'].includes(e.TTS_PROVIDER)||
    e.TELEGRAM_MODE!=='polling') throw Error('Acceptance profile failed preflight');
 const webhook=await fetch('https://api.telegram.org/bot'+e.TELEGRAM_BOT_TOKEN+'/getWebhookInfo',
   {redirect:'error',signal:AbortSignal.timeout(8000)}).then(r=>r.json()).catch(()=>null);
