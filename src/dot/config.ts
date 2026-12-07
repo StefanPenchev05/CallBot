@@ -21,6 +21,7 @@ export const dotConfig = {
     .enum(['true', 'false'])
     .default('false')
     .transform((v) => v === 'true'),
+  DOT_MCP_TLS_DIR: optional,
   DOT_MCP_LOCAL_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   DOT_MCP_RESOURCE: z.preprocess(
     (v) => (v === '' ? undefined : v),

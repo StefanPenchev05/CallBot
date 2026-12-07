@@ -1,5 +1,20 @@
 # Phase 2.5 owner acceptance
 
+## Cut over from the private discovery probe
+
+For the existing `.internal` acceptance profile, keep the same tunnel, exact resource, Auth0 application and issuer. The operator's private `.env.chief-acceptance` supplies the verified owner subject, signing-key discovery and isolated storage. Keep `DOT_CALLBACK_ORIGIN` empty during tool-only acceptance. A subscription cannot register until the callback origin has been verified.
+
+Stop the discovery launcher with Ctrl-C before running the live launcher. Keep the dedicated local databases running and use a single Telegram poller. From the repository root:
+
+```zsh
+npm run build
+env -i HOME="$HOME" PATH="$PATH" /bin/zsh -f scripts/start-dot-acceptance.zsh
+```
+
+The launcher starts the actual CallBot worker, Telegram poller and owner-authenticated MCP router. The router listens on a private HTTPS Unix socket with a certificate for the logical resource hostname. It verifies metadata, anonymous rejection and diagnostic isolation before prompting for the tunnel runtime key. Operational HTTP stays on loopback. Keep the terminal open; Ctrl-C shuts down this acceptance run. The separate discovery-only launcher remains available.
+
+In the private plugin, use **Connect** (or reconnect) and authorize the owner with PKCE and the CallBot API permission. The Auth0 API identifier must equal the resource URI. Begin with `delivery_status` on a fresh synthetic ID. An authenticated `unknown` result for that ID verifies the read path. Only after that, send `/start` in the owner's private Telegram chat and separately approve `send_test_notification`. Verify receipt on the device. A valid profile and an HTTP 401 preflight alone cannot verify the owner grant or delivery.
+
 ## 1. Create the identity provider
 
 In the Auth0 Dashboard, open the tenant menu, create a **Development** tenant, choose **Europe** for the region and use **Free**. Under **Settings → Advanced**, enable **Resource Parameter Compatibility Profile**. Copy the tenant domain from the dashboard. Open its public discovery document and verify issuer, authorization endpoint, token endpoint, JWKS and S256 support. Preserve the trailing slash on the issuer when discovery returns one.

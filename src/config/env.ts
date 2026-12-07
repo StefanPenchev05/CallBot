@@ -174,6 +174,8 @@ const schema = z
     if (env.LLM_PROVIDER === 'groq') requireFields(['GROQ_API_KEY', 'GROQ_MODEL']);
     if (env.LLM_PROVIDER === 'local') requireFields(['LOCAL_LLM_MODEL']);
     }
+    if (env.DOT_MCP_TLS_DIR && (!env.ENABLE_DOT_MCP || !env.DOT_MCP_LOCAL_PORT))
+      ctx.addIssue({code:'custom',path:['DOT_MCP_TLS_DIR'],message:'Private TLS requires a dedicated MCP listener'});
     if(env.ENABLE_DOT_MCP){
       requireFields(['DOT_MCP_RESOURCE','DOT_OAUTH_ISSUER','DOT_OAUTH_JWKS_URL','DOT_OAUTH_SUBJECT','ENCRYPTION_KEY']);
       if(env.DOT_CALLBACK_ORIGIN && new URL(env.DOT_CALLBACK_ORIGIN).origin!==env.DOT_CALLBACK_ORIGIN)ctx.addIssue({code:'custom',path:['DOT_CALLBACK_ORIGIN'],message:'Expected an exact HTTPS origin'});

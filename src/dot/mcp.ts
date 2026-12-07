@@ -1,4 +1,7 @@
 import express from 'express';
+import { createServer } from 'node:https';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
 import type { Env } from '../config/env.js';
@@ -60,6 +63,16 @@ export function dotIngress(router: express.Router) {
   return express().set('env', 'production').disable('x-powered-by').use(router);
 }
 
+export function listenDotIngress(router: express.Router, env: Env) {
+  const app = dotIngress(router);
+  const dir = env.DOT_MCP_TLS_DIR;
+  if (!dir) return app.listen(env.DOT_MCP_LOCAL_PORT!, '127.0.0.1');
+  return createServer({
+    cert: readFileSync(join(dir, 'cert.pem')),
+    key: readFileSync(join(dir, 'key.pem')),
+  }, app).listen(join(dir, 'mcp.sock'));
+}
+
 export function dotMcp(
   env: Env,
   bridge: EventBridge,
@@ -69,7 +82,7 @@ export function dotMcp(
   const resource = env.DOT_MCP_RESOURCE!;
   // The tunnel probes local discovery and rewrites this challenge for ChatGPT.
   // JWT verification always uses the configured canonical resource.
-  const discoveryOrigin = env.DOT_MCP_LOCAL_PORT
+  const discoveryOrigin = !env.DOT_MCP_TLS_DIR && env.DOT_MCP_LOCAL_PORT
     ? 'http://127.0.0.1:' + env.DOT_MCP_LOCAL_PORT
     : resource;
   const metadata = new URL('/.well-known/oauth-protected-resource/mcp', discoveryOrigin).href;

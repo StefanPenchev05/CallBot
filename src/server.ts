@@ -20,7 +20,7 @@ import { Conversation } from './models/Conversation.model.js';
 import { StoredMessage } from './models/Message.model.js';
 import { SessionService } from './conversation/session.service.js';
 import { EventBridge, dotResponder } from './dot/bridge.js';
-import { dotIngress, dotMcp } from './dot/mcp.js';
+import { listenDotIngress, dotMcp } from './dot/mcp.js';
 import { DotReceipt, DotSubscription } from './dot/models.js';
 import { createProvider } from './ai/providers/provider.factory.js';
 import { BriefingService } from './ai/briefing.service.js';
@@ -232,7 +232,7 @@ async function main() {
   // A local tunnel profile gets a dedicated MCP listener with no operational routes.
   const mcpServer =
     router && env.DOT_MCP_LOCAL_PORT
-      ? dotIngress(router).listen(env.DOT_MCP_LOCAL_PORT, '127.0.0.1')
+      ? listenDotIngress(router, env)
       : undefined;
   const server = app.listen(
     { port: env.PORT, host: env.DOT_MCP_LOCAL_PORT ? '127.0.0.1' : undefined },
