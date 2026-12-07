@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
+import { AppError } from '../utils/errors.js';
 import type { Env } from '../config/env.js';
 import { eventName, type EventBridge } from './bridge.js';
 const scope = 'callbot:bridge';
@@ -220,6 +221,10 @@ export function dotMcp(
         }
         res.json({ jsonrpc: '2.0', id: rpcId, result });
       } catch (error) {
+        if (error instanceof AppError && error.code === 'DOT_CALLBACK_PIN_REQUIRED') {
+          fail(-32000, 'Callback origin awaits local owner verification. Retry monitoring after configuration.');
+          return;
+        }
         fail(
           error instanceof z.ZodError ? -32602 : method === 'events/subscribe' ? -32015 : -32000,
           'CallBot could not accept this request',

@@ -15,6 +15,12 @@ The launcher starts the actual CallBot worker, Telegram poller and owner-authent
 
 In the private plugin, use **Connect** (or reconnect) and authorize the owner with PKCE and the CallBot API permission. The Auth0 API identifier must equal the resource URI. Begin with `delivery_status` on a fresh synthetic ID. An authenticated `unknown` result for that ID verifies the read path. Only after that, send `/start` in the owner's private Telegram chat and separately approve `send_test_notification`. Verify receipt on the device. A valid profile and an HTTP 401 preflight alone cannot verify the owner grant or delivery.
 
+## Enroll the MCP Events callback
+
+After the owner has verified a real notification, start the private acceptance launcher with the callback origin empty. In the actual Chief chat, ask Chief to monitor `callbot.instruction` in the CallBot plugin and to invoke `return_turn_response` with the original request ID for each synthetic instruction. Keep write approvals enabled. ChatGPT supplies the destination and signing secret on the authenticated `events/subscribe` request. There is no callback URL to construct from the tunnel ID, resource URI or OAuth redirect. [OpenAI MCP Events](https://developers.openai.com/plugins/build/mcp-events)
+
+For the first attempt CallBot saves only the first candidate HTTPS origin in `callback-origin.candidate` in the live launcher's private TLS directory. It rejects enrollment before any outbound request. Confirm the attempt in Chief's activity and the origin's provenance before setting `DOT_CALLBACK_ORIGIN` to that exact origin in the private acceptance profile. If the destination cannot be attributed to the ChatGPT callback, stop here. After restarting, ask Chief to retry monitoring. Only a successful signed challenge echo activates the subscription. Use the existing synthetic text and voice checks below to verify actual event receipt, a correlated return call, Telegram delivery and playback. Do not copy signing secrets, callback paths or full OAuth requests into chat or logs.
+
 ## 1. Create the identity provider
 
 In the Auth0 Dashboard, open the tenant menu, create a **Development** tenant, choose **Europe** for the region and use **Free**. Under **Settings → Advanced**, enable **Resource Parameter Compatibility Profile**. Copy the tenant domain from the dashboard. Open its public discovery document and verify issuer, authorization endpoint, token endpoint, JWKS and S256 support. Preserve the trailing slash on the issuer when discovery returns one.

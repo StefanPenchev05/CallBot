@@ -3,6 +3,9 @@ import mongoose from 'mongoose';
 import { Redis } from 'ioredis';
 import request from 'supertest';
 import { generateKeyPair, SignJWT } from 'jose';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID, createHmac } from 'node:crypto';
 import { parseEnv } from '../src/config/env.js';
 import { createApp } from '../src/app.js';
@@ -57,6 +60,21 @@ it('preserves canonical direct and hosted resources and rejects ambiguous audien
 it('defaults to Dot and refuses to construct a standalone provider', () => {
   expect(env.ASSISTANT_MODE).toBe('dot');
   expect(() => createProvider(env)).toThrow('FALLBACK_MODE_REQUIRED');
+});
+it('records only the candidate origin and sends nothing before pinning', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dot-pin-'));
+  const post = vi.fn();
+  const bridge = new EventBridge({...env, DOT_CALLBACK_ORIGIN: undefined, DOT_MCP_TLS_DIR: dir}, vi.fn(), post);
+  const secret = 'whsec_' + Buffer.alloc(32, 3).toString('base64');
+  const expires = Math.floor(Date.now()/1000) + 60;
+  try {
+    await expect(bridge.subscribe('https://user@callback.example/hidden', secret, 1000, expires)).rejects.toThrow('DOT_DESTINATION_BLOCKED');
+    await expect(bridge.subscribe('https://callback.example/hidden?key=private', secret, 1000, expires)).rejects.toThrow('DOT_CALLBACK_PIN_REQUIRED');
+    const file = join(dir,'callback-origin.candidate');
+    expect(await readFile(file,'utf8')).toBe('https://callback.example\n');
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(post).not.toHaveBeenCalled();
+  } finally { await rm(dir,{recursive:true}); }
 });
 describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
   'authenticated CallBot MCP feasibility',

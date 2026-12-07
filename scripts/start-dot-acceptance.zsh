@@ -11,7 +11,7 @@ export DOTENV_CONFIG_PATH="$profile"
 issuer=$(node --env-file="$profile" --input-type=module - "$host" <<'JS'
 import {parseEnv} from './dist/config/env.js';
 const e=parseEnv(process.env);
-if(e.ASSISTANT_MODE!=='dot'||!e.ENABLE_DOT_MCP||!e.DOT_MCP_LOCAL_PORT||e.DOT_CALLBACK_ORIGIN||
+if(e.ASSISTANT_MODE!=='dot'||!e.ENABLE_DOT_MCP||!e.DOT_MCP_LOCAL_PORT||
    e.DOT_MCP_RESOURCE!=='https://'+process.argv[2]+'/mcp'||!e.SPEECH_LOCAL_ONLY||
    !e.ENABLE_VOICE_INPUT||!e.ENABLE_VOICE_REPLIES||e.STT_PROVIDER!=='whisper-local'||e.TTS_PROVIDER!=='piper'||
    e.TELEGRAM_MODE!=='polling') throw Error('Acceptance profile failed preflight');
@@ -27,7 +27,7 @@ dir=$(mktemp -d /tmp/chief-live.XXXXXXXX)
 bot_pid=''
 cleanup() {
   if [[ -n "$bot_pid" ]]; then kill -TERM "$bot_pid" 2>/dev/null || true; wait "$bot_pid" 2>/dev/null || true; fi
-  for file in key.pem cert.pem mcp.sock; do [[ ! -e "$dir/$file" ]] || unlink "$dir/$file"; done
+  for file in key.pem cert.pem mcp.sock callback-origin.candidate; do [[ ! -e "$dir/$file" ]] || unlink "$dir/$file"; done
   rmdir "$dir"
 }
 trap cleanup EXIT

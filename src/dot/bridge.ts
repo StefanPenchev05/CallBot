@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Env } from '../config/env.js';
 import { encrypt, decrypt } from '../utils/encryption.js';
@@ -24,11 +26,11 @@ export class EventBridge implements DotBridge {
   private get context() {
     return 'callbot:dot:' + this.owner + ':' + this.env.DOT_OAUTH_SUBJECT;
   }
-  private destination(value: string) {
+  private destination(value: string, requirePin = true) {
     const url = new URL(value);
     if (
       url.protocol !== 'https:' ||
-      url.origin !== this.env.DOT_CALLBACK_ORIGIN ||
+      (requirePin && url.origin !== this.env.DOT_CALLBACK_ORIGIN) ||
       url.username ||
       url.password ||
       url.hash
@@ -37,10 +39,22 @@ export class EventBridge implements DotBridge {
     return url;
   }
   async subscribe(value: string, key: string, ttl: number, tokenExpiry: number) {
-    const url = this.destination(value);
     const bytes = Buffer.from(key.slice(6), 'base64');
     if (!/^whsec_[A-Za-z0-9+/]+={0,2}$/.test(key) || bytes.length < 24 || bytes.length > 64)
       throw new AppError('DOT_INVALID_SECRET');
+    // During private acceptance, expose only the origin to the local operator.
+    // Enrollment never contacts the unpinned endpoint or persists a subscription.
+    if (!this.env.DOT_CALLBACK_ORIGIN && this.env.DOT_MCP_TLS_DIR) {
+      const candidate = this.destination(value, false);
+      await writeFile(join(this.env.DOT_MCP_TLS_DIR, 'callback-origin.candidate'), candidate.origin + '\n', {
+        mode: 0o600,
+        flag: 'wx',
+      }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') throw error;
+      });
+      throw new AppError('DOT_CALLBACK_PIN_REQUIRED');
+    }
+    const url = this.destination(value);
     const identity = createHash('sha256')
       .update(this.context + '|' + url.href + '|' + eventName)
       .digest('hex');
