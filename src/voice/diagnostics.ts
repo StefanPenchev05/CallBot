@@ -16,6 +16,13 @@ export async function speechReadiness(env: Env) {
     }
   }
   if (env.ENABLE_VOICE_BRIEFINGS || env.ENABLE_VOICE_REPLIES) {
+    if (tts.includes('kokoro')) {
+      items.ffmpeg = [env.FFMPEG_EXECUTABLE, true];
+      items.kokoroPython = [env.KOKORO_PYTHON, true];
+      for (const file of ['model.onnx', 'voices.bin', 'tokens.txt', 'lexicon-gb-en.txt', 'espeak-ng-data/phontab']) {
+        items['kokoro/' + file] = [join(env.KOKORO_MODEL_DIR!, file), false];
+      }
+    }
     if (tts.includes('piper')) {
       items.ffmpeg = [env.FFMPEG_EXECUTABLE, true];
       items.piper = [env.PIPER_EXECUTABLE, true];

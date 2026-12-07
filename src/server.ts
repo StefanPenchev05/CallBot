@@ -26,6 +26,7 @@ import { createProvider } from './ai/providers/provider.factory.js';
 import { BriefingService } from './ai/briefing.service.js';
 import { cleanup as cleanupVoiceFiles } from './voice/audio.js';
 import { speechReadiness } from './voice/diagnostics.js';
+import { normalizeSpeech } from './voice/normalize.js';
 import { createSpeech } from './voice/speech.js';
 import { VoiceConversation } from './voice/conversation.js';
 import { DeliveryService, MongoDeliveryLedger } from './delivery/delivery.service.js';
@@ -155,7 +156,7 @@ async function main() {
     !voice &&
     env.ENABLE_VOICE_BRIEFINGS &&
     [env.TTS_PROVIDER ?? env.VOICE_PROVIDER, env.TTS_FALLBACK_PROVIDER].some(
-      (id) => id === 'edge' || id === 'piper',
+      (id) => id === 'edge' || id === 'piper' || id === 'kokoro',
     );
   if (sweepBriefingFiles)
     await cleanupVoiceFiles(env).catch(() => logger.warn('Voice workspace cleanup deferred'));
@@ -187,7 +188,7 @@ async function main() {
           voice: env.ENABLE_VOICE_BRIEFINGS
             ? {
                 generate: async (text: string) =>
-                  (await speech.synthesize(text, AbortSignal.timeout(env.VOICE_JOB_TIMEOUT_MS)))
+                  (await speech.synthesize(normalizeSpeech(text), AbortSignal.timeout(env.VOICE_JOB_TIMEOUT_MS)))
                     .audio,
               }
             : undefined,

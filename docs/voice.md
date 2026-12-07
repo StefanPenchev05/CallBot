@@ -8,6 +8,7 @@ Set `ENABLE_VOICE_INPUT=true` to accept owner voice notes and audio attachments.
 | --- | --- |
 | Whisper.cpp | `STT_PROVIDER=whisper-local`, `WHISPER_MODEL_PATH`. Chief invokes the configured CPU CLI for each chunk using 16 kHz mono PCM WAV and English recognition. |
 | Groq | `STT_PROVIDER=groq`, `GROQ_STT_API_KEY`, and `GROQ_STT_MODEL`. Chief uploads bounded audio as multipart data. A verified short Ogg recording can be uploaded directly. Other inputs use normalized WAV chunks. Supported models are whisper-large-v3 and whisper-large-v3-turbo. |
+| Kokoro-82M | Local CPU synthesis with four British male voices and configurable speed. [Installation and configuration](kokoro.md) |
 | Piper | `TTS_PROVIDER=piper`, `PIPER_MODEL_PATH`, and its matching JSON config. Length scale controls speaking speed. Inference is local. |
 | Edge TTS | `TTS_PROVIDER=edge`. Install the CLI and select an English voice from `edge-tts --list-voices`. Rate and pitch are configurable. The voice catalog, availability and usage limits depend on the external service. |
 | OpenAI | `TTS_PROVIDER=openai`, `OPENAI_API_KEY`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`. Existing OpenAI briefing configurations continue to select this adapter. Speech credentials are independent of reasoning. |

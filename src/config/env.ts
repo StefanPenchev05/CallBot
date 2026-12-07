@@ -206,14 +206,15 @@ const schema = z
     if (env.ENABLE_VOICE_BRIEFINGS || replies) {
       const ids = [tts, env.TTS_FALLBACK_PROVIDER];
       if (ids.includes('edge')) requireFields(['EDGE_TTS_VOICE']);
+      if (ids.includes('kokoro')) requireFields(['KOKORO_MODEL_DIR']);
       if (ids.includes('piper')) requireFields(['PIPER_MODEL_PATH']);
       if (ids.includes('openai'))
         requireFields(['OPENAI_API_KEY', 'OPENAI_TTS_MODEL', 'OPENAI_TTS_VOICE']);
       if (
-        (env.SPEECH_LOCAL_ONLY && ids.some((id) => id && id !== 'piper')) ||
+        (env.SPEECH_LOCAL_ONLY && ids.some((id) => id === 'edge' || id === 'openai')) ||
         env.TTS_FALLBACK_PROVIDER === tts ||
         (env.TTS_FALLBACK_PROVIDER &&
-          env.TTS_FALLBACK_PROVIDER !== 'piper' &&
+          ['edge', 'openai'].includes(env.TTS_FALLBACK_PROVIDER) &&
           !env.ALLOW_CLOUD_TEXT_FALLBACK)
       )
         voiceIssue('TTS_PROVIDER');

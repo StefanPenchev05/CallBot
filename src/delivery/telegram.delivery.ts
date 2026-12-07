@@ -14,9 +14,16 @@ export class TelegramDelivery implements DeliveryProvider {
   async sendVoice(chatId: number, audio: Buffer) {
     return String(
       (
-        await this.telegram.sendVoice(chatId, Input.fromBuffer(audio, 'briefing.mp3'), {
-          caption: 'AI-generated voice briefing',
-        })
+        await this.telegram.sendVoice(
+          chatId,
+          Input.fromBuffer(
+            audio,
+            audio.toString('ascii', 0, 4) === 'OggS' ? 'briefing.ogg' : 'briefing.mp3',
+          ),
+          {
+            caption: 'AI-generated voice briefing',
+          },
+        )
       ).message_id,
     );
   }

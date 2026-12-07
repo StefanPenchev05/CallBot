@@ -2,6 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtemp, stat, readdir, rm, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Telegram } from 'telegraf';
+import { telegramVoice } from '../src/voice/transport.js';
 import { parseEnv } from '../src/config/env.js';
 import { decode, download, wav, run, workspace } from '../src/voice/audio.js';
 import { createSpeech, spokenCommand, spokenParts } from '../src/voice/speech.js';
@@ -35,7 +37,35 @@ describe('speech boundaries', () => {
     expect(spokenCommand('End this conversation.')).toBe('end');
     expect(spokenCommand('Please explain how to end this conversation.')).toBeUndefined();
     expect(spokenCommand('stop?')).toBe('clarify');
-    expect(spokenParts('**Pay 12.50**\non 17 June.').join(' ')).toBe('Pay 12.50 on 17 June.');
+    expect(spokenParts('**Pay 12.50**\non 17 June.').join(' ')).toBe(
+      'Pay twelve point five zero on seventeen June.',
+    );
+  });
+  it('narrates technical updates without changing the amount, date or destination', () => {
+    const say = (text: string) => spokenParts(text).join(' ');
+    expect(say('**Issue #42** in atlas/demo-api costs £12.50 on 2026-07-14 at 09:05 UTC.')).toBe(
+      'Issue forty two in atlas slash demo dash api costs twelve pounds and fifty pence on 14th of July, two thousand and twenty six at nine oh five U T C.',
+    );
+    expect(say('Read [Docs](https://a.test/p?q=7).')).toContain(
+      'Docs (H T T P S colon slash slash a dot test slash p question mark q equals 7)',
+    );
+    expect(say('Build v1.2.3 costs £12.345.')).toBe('Build v1.2.3 costs £12.345.');
+  });
+  it('allows Kokoro locally and requires explicit cloud fallback permission', () => {
+    const cfg = {
+      ...base,
+      ENABLE_VOICE_REPLIES: 'true',
+      TTS_PROVIDER: 'kokoro',
+      KOKORO_MODEL_DIR: '/model',
+      SPEECH_LOCAL_ONLY: 'true',
+      PIPER_MODEL_PATH: '/piper',
+    };
+    expect(parseEnv({ ...cfg, TTS_FALLBACK_PROVIDER: 'piper' }).KOKORO_SPEED).toBe(1);
+    expect(() => parseEnv({ ...cfg, KOKORO_VOICE: 'unknown' })).toThrow();
+    expect(() => parseEnv({ ...cfg, KOKORO_SPEED: '0' })).toThrow();
+    expect(() =>
+      parseEnv({ ...cfg, TTS_FALLBACK_PROVIDER: 'edge', EDGE_TTS_VOICE: 'fixture' }),
+    ).toThrow();
   });
   it('validates streamed bytes and rejects foreign URLs before fetching', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(Buffer.alloc(22)));
@@ -119,7 +149,7 @@ describe('speech boundaries', () => {
     }
   });
   it.each(['piper', 'edge'] as const)(
-    'produces decodable MP3 through the %s CLI contract',
+    'produces decodable Ogg Opus through the %s CLI contract',
     async (provider) => {
       const root = await mkdtemp(join(tmpdir(), 'chief-test-'));
       try {
@@ -162,7 +192,11 @@ describe('speech boundaries', () => {
           'synthetic sample',
           AbortSignal.timeout(5000),
         );
-        expect(result.mime).toBe('audio/mpeg');
+        expect(result.mime).toBe('audio/ogg');
+        expect(result.audio.includes(Buffer.from('OpusHead'))).toBe(true);
+        const sendVoice = vi.fn();
+        await telegramVoice(env, { sendVoice } as unknown as Telegram).audio(1, result.audio);
+        expect(sendVoice).toHaveBeenCalledWith(1, { source: result.audio, filename: 'chief.ogg' });
         expect((await decode(env, result.audio, AbortSignal.timeout(5000))).length).toBeGreaterThan(
           0,
         );

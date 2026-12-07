@@ -10,7 +10,7 @@ export const voiceFields = {
   STT_PROVIDER: z.enum(['whisper-local', 'groq']).default('whisper-local'),
   TTS_PROVIDER: z.preprocess(
     (v) => (v === '' ? undefined : v),
-    z.enum(['piper', 'edge', 'openai']).optional(),
+    z.enum(['piper', 'kokoro', 'edge', 'openai']).optional(),
   ),
   STT_FALLBACK_PROVIDER: z.preprocess(
     (v) => (v === '' ? undefined : v),
@@ -18,7 +18,7 @@ export const voiceFields = {
   ),
   TTS_FALLBACK_PROVIDER: z.preprocess(
     (v) => (v === '' ? undefined : v),
-    z.enum(['piper', 'edge', 'openai']).optional(),
+    z.enum(['piper', 'kokoro', 'edge', 'openai']).optional(),
   ),
   SPEECH_LOCAL_ONLY: flag.default(false),
   ALLOW_CLOUD_AUDIO_FALLBACK: flag.default(false),
@@ -33,6 +33,10 @@ export const voiceFields = {
   GROQ_STT_MODEL: z
     .enum(['whisper-large-v3', 'whisper-large-v3-turbo'])
     .default('whisper-large-v3-turbo'),
+  KOKORO_PYTHON: z.string().min(1).default('python3'),
+  KOKORO_MODEL_DIR: optional,
+  KOKORO_VOICE: z.enum(['bm_george', 'bm_daniel', 'bm_lewis', 'bm_fable']).default('bm_george'),
+  KOKORO_SPEED: z.coerce.number().min(0.5).max(1.5).default(1),
   PIPER_EXECUTABLE: z.string().min(1).default('piper'),
   PIPER_MODEL_PATH: optional,
   PIPER_CONFIG_PATH: optional,

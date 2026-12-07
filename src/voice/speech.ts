@@ -1,5 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, writeFile, access, stat } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { normalizeSpeech } from './normalize.js';
 import { join } from 'node:path';
 import type { Env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
@@ -17,7 +19,7 @@ export interface Transcript {
 export interface Speech {
   audio: Buffer;
   provider: string;
-  mime: 'audio/mpeg';
+  mime: 'audio/mpeg' | 'audio/ogg';
   milliseconds: number;
 }
 export interface Recognition {
@@ -198,6 +200,20 @@ export function createSpeech(env: Env): Recognition & Synthesis {
                   4096,
                   s,
                 );
+              } else if (provider === 'kokoro') {
+                await run(
+                  env.KOKORO_PYTHON,
+                  [
+                    fileURLToPath(new URL('../../scripts/kokoro.py', import.meta.url)),
+                    env.KOKORO_MODEL_DIR!,
+                    env.KOKORO_VOICE,
+                    String(env.KOKORO_SPEED),
+                    file,
+                  ],
+                  input,
+                  4096,
+                  s,
+                );
               } else {
                 await access(env.PIPER_MODEL_PATH!);
                 const config = env.PIPER_CONFIG_PATH ?? env.PIPER_MODEL_PATH + '.json';
@@ -234,11 +250,17 @@ export function createSpeech(env: Env): Recognition & Synthesis {
                   '-ac',
                   '1',
                   '-codec:a',
-                  'libmp3lame',
+                  'libopus',
+                  '-application',
+                  'voip',
+                  '-ar',
+                  '48000',
+                  '-af',
+                  'loudnorm=I=-18:LRA=7:TP=-2',
                   '-b:a',
-                  '64k',
+                  '48k',
                   '-f',
-                  'mp3',
+                  'ogg',
                   'pipe:1',
                 ],
                 bytes,
@@ -246,7 +268,12 @@ export function createSpeech(env: Env): Recognition & Synthesis {
                 s,
               );
             });
-          return { audio, provider, mime: 'audio/mpeg' as const, milliseconds: Date.now() - start };
+          return {
+            audio,
+            provider,
+            mime: provider === 'openai' ? ('audio/mpeg' as const) : ('audio/ogg' as const),
+            milliseconds: Date.now() - start,
+          };
         },
       ),
   };
@@ -271,10 +298,7 @@ export function spokenCommand(text: string) {
   }
 }
 export function spokenParts(text: string) {
-  const words = text
-    .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
-    .replace(/[*`#]/g, '')
-    .trim();
+  const words = normalizeSpeech(text);
   const parts: string[] = [];
   let part = '';
   for (const sentence of words.split(/(?<=[.!?])\s+|\n+/)) {
@@ -282,7 +306,14 @@ export function spokenParts(text: string) {
       parts.push(part.trim());
       part = '';
     }
-    part += sentence + ' ';
+    // Normalising long URLs or numbers can expand a single sentence past the CLI limit.
+    for (const word of sentence.split(/\s+/)) {
+      if (part && part.length + word.length > 1600) {
+        parts.push(part.trim());
+        part = '';
+      }
+      part += word + ' ';
+    }
   }
   if (part.trim()) parts.push(part.trim());
   return parts;
