@@ -14,18 +14,45 @@ import { Preference } from '../src/models/Preference.model.js';
 import { StoredMessage } from '../src/models/Message.model.js';
 import { SessionService } from '../src/conversation/session.service.js';
 import { createProvider } from '../src/ai/providers/provider.factory.js';
-const env = parseEnv({
+const tunnelPath = '/v1/mcp/tunnel_' + 'a'.repeat(32);
+const settings = {
   MONGODB_URI: 'mongodb://localhost/test',
   REDIS_URL: 'redis://localhost',
   TELEGRAM_OWNER_ID: '13',
   TELEGRAM_BOT_TOKEN: 'test',
   ENABLE_DOT_MCP: 'true',
-  DOT_MCP_RESOURCE: 'https://callbot.example/mcp',
+  DOT_MCP_RESOURCE: 'https://callbot.example' + tunnelPath,
+  DOT_MCP_LOCAL_PORT: '3036',
   DOT_OAUTH_ISSUER: 'https://issuer.example',
   DOT_OAUTH_JWKS_URL: 'https://issuer.example/keys',
   DOT_OAUTH_SUBJECT: 'owner',
   DOT_CALLBACK_ORIGIN: 'https://callback.example',
   ENCRYPTION_KEY: 'a'.repeat(64),
+};
+const env = parseEnv(settings);
+it('preserves canonical direct and hosted resources and rejects ambiguous audiences', () => {
+  const origin = 'https://callbot.example';
+  for (const path of ['/mcp', tunnelPath, tunnelPath.replace('tunnel_', 'tunnel_ab12_')]) {
+    expect(parseEnv({ ...settings, DOT_MCP_RESOURCE: origin + path }).DOT_MCP_RESOURCE).toBe(
+      origin + path,
+    );
+  }
+  for (const value of [
+    'http://callbot.example/mcp',
+    'https://localhost/mcp',
+    'https://127.0.0.1/mcp',
+    'https://[::1]/mcp',
+    'https://user@callbot.example/mcp',
+    origin + '/v1/mcp/tunnel_',
+    origin + '/a/../mcp',
+    origin + tunnelPath + '/',
+    origin + tunnelPath + '/mcp',
+    origin + tunnelPath + '?',
+    origin + tunnelPath + '#',
+    origin + tunnelPath + ' ',
+  ]) {
+    expect(() => parseEnv({ ...settings, DOT_MCP_RESOURCE: value })).toThrow();
+  }
 });
 it('defaults to Dot and refuses to construct a standalone provider', () => {
   expect(env.ASSISTANT_MODE).toBe('dot');
@@ -57,12 +84,12 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
     });
     it('requires an owner access token, persists one notification and correlates an asynchronous answer', async () => {
       const keys = await generateKeyPair('RS256');
-      const token = (subject: string, scope: string) =>
+      const token = (subject: string, scope: string, audience = env.DOT_MCP_RESOURCE!) =>
         new SignJWT({ scope })
           .setProtectedHeader({ alg: 'RS256' })
           .setSubject(subject)
           .setIssuer(env.DOT_OAUTH_ISSUER!)
-          .setAudience(env.DOT_MCP_RESOURCE!)
+          .setAudience(audience)
           .setExpirationTime('5m')
           .sign(keys.privateKey);
       const bearer = await token('owner', 'callbot:bridge');
@@ -85,7 +112,11 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
       for (const path of ['/health/ready', '/health/live', '/webhooks/telegram', '/.env', '/ui']) {
         expect((await request(ingress).get(path)).status).toBe(404);
       }
-      expect((await request(ingress).post('/mcp')).status).toBe(401);
+      const challenge = await request(ingress).post('/mcp');
+      expect(challenge.status).toBe(401);
+      expect(challenge.headers['www-authenticate']).toContain(
+        'resource_metadata="http://127.0.0.1:3036/.well-known/oauth-protected-resource/mcp"',
+      );
       const app = createApp({
         ready: async () => true,
         dotRouter: dotMcp(env, bridge, async () => keys.publicKey),
@@ -96,6 +127,15 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
           .set('Authorization', 'Bearer ' + access)
           .send({ jsonrpc: '2.0', id: 1, method, params });
       expect((await rpc('tools/list', {}, 'invalid')).status).toBe(401);
+      for (const audience of [
+        env.DOT_MCP_RESOURCE!.slice(0, -1) + 'b',
+        env.DOT_MCP_RESOURCE! + '/mcp',
+        'https://callbot.example/mcp',
+      ]) {
+        expect(
+          (await rpc('tools/list', {}, await token('owner', 'callbot:bridge', audience))).status,
+        ).toBe(401);
+      }
       expect((await rpc('tools/list', {}, await token('other', 'callbot:bridge'))).status).toBe(
         401,
       );

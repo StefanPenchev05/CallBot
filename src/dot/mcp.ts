@@ -67,7 +67,12 @@ export function dotMcp(
 ) {
   const router = express.Router();
   const resource = env.DOT_MCP_RESOURCE!;
-  const metadata = new URL('/.well-known/oauth-protected-resource/mcp', resource).href;
+  // The tunnel probes local discovery and rewrites this challenge for ChatGPT.
+  // JWT verification always uses the configured canonical resource.
+  const discoveryOrigin = env.DOT_MCP_LOCAL_PORT
+    ? 'http://127.0.0.1:' + env.DOT_MCP_LOCAL_PORT
+    : resource;
+  const metadata = new URL('/.well-known/oauth-protected-resource/mcp', discoveryOrigin).href;
   router.get('/.well-known/oauth-protected-resource/mcp', (_req, res) =>
     res.json({
       resource,
