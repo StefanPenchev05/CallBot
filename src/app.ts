@@ -6,6 +6,7 @@ import { logger } from './utils/logger.js';
 export interface AppDependencies {
   ready(): Promise<boolean>;
   dotRouter?:Router;
+  remindersRouter?: Router;
   githubRouter?: Router;
   oauthRouter?: Router;
   telegram?: { secret: string; handle(update: unknown): Promise<void> };
@@ -27,6 +28,7 @@ export function createApp(deps: AppDependencies) {
     res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'unavailable' });
   });
   if(deps.dotRouter)app.use(deps.dotRouter);
+  if (deps.remindersRouter) app.use('/ingest/reminders', deps.remindersRouter);
   if (deps.githubRouter) app.use('/webhooks/github', deps.githubRouter);
   if (deps.oauthRouter) app.use('/oauth/google', deps.oauthRouter);
   if (deps.telegram) {

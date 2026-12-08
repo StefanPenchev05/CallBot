@@ -49,6 +49,9 @@ import { ToolExecutor } from './ai/tools/tool.executor.js';
 import { AssistantService } from './ai/assistant.service.js';
 import { sourceStatuses } from './integrations/status.service.js';
 import { describeBriefingSchedule } from './scheduling/schedule.service.js';
+import { Reminders } from './reminders/service.js';
+import { remindersRouter } from './reminders/http.js';
+
 async function main() {
   const env = parseEnv(process.env);
   await connectDatabase(env.MONGODB_URI);
@@ -251,8 +254,18 @@ async function main() {
   }
   let stopping = false;
   let telegramReady = false;
-  const router = bridge ? dotMcp(env, bridge, undefined, notices) : undefined;
+  const reminders = env.REMINDERS_DEVICE_FILE
+    ? new Reminders(
+        env.REMINDERS_DEVICE_FILE,
+        env.TELEGRAM_OWNER_ID,
+        env.REMINDERS_FRESH_MINUTES,
+        env.REMINDERS_RETENTION_DAYS,
+      )
+    : undefined;
+  await reminders?.init();
+  const router = bridge ? dotMcp(env, bridge, undefined, notices, reminders) : undefined;
   const app = createApp({
+    remindersRouter: reminders ? remindersRouter(reminders, redis, env.QUEUE_PREFIX) : undefined,
     dotRouter: env.DOT_MCP_LOCAL_PORT ? undefined : router,
     githubRouter:
       github && env.GITHUB_WEBHOOK_SECRET
