@@ -11,7 +11,7 @@ SPEAKERS = {"bm_daniel": 24, "bm_fable": 25, "bm_george": 26, "bm_lewis": 27}
 
 
 def main():
-    directory, voice, rate, output = sys.argv[1:]
+    directory, voice, rate, output = sys.argv[1:5]
     root = Path(directory)
     text = sys.stdin.buffer.read(16001).decode("utf-8").strip()
     speed = float(rate)
@@ -26,6 +26,9 @@ def main():
     engine = sherpa.OfflineTts(sherpa.OfflineTtsConfig(model=model, max_num_sentences=1))
     if engine.num_speakers not in (53, 54) or engine.sample_rate != 24000:
         raise ValueError("Unexpected Kokoro model")
+    if sys.argv[5:] == ["--report-ready"]:
+        sys.stdout.buffer.write(b"\x01")
+        sys.stdout.buffer.flush()
     audio = engine.generate(text, sid=SPEAKERS[voice], speed=speed)
     samples = np.asarray(audio.samples, dtype=np.float32)
     if samples.size * 2 > 48_000_000:

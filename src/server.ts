@@ -1,5 +1,4 @@
 import { startNotificationWorker } from './dot/notification-worker.js';
-import { Input } from 'telegraf';
 import { Notifications } from './dot/notifications.js';
 import { InferencePool } from './voice/inference.js';
 import { telegramVoice } from './voice/transport.js';
@@ -227,17 +226,17 @@ async function main() {
       pool,
     );
     const owner = env.TELEGRAM_OWNER_ID;
+    const transport = telegramVoice(env, bot.telegram);
     const service = new Notifications(env, {
-      synthesize: async (text) =>
-        (await local.synthesize(text, AbortSignal.timeout(env.TTS_TIMEOUT_MS))).audio,
+      synthesize: async (text, stage) =>
+        (await local.synthesize(text, AbortSignal.timeout(env.TTS_TIMEOUT_MS), stage)).audio,
       text: async (text) =>
         (
           await bot.telegram.sendMessage(owner, text, {
             link_preview_options: { is_disabled: true },
           })
         ).message_id,
-      voice: async (audio) =>
-        (await bot.telegram.sendVoice(owner, Input.fromBuffer(audio, 'chief.ogg'))).message_id,
+      voice: async (audio) => (await transport.audio(owner, audio)).message_id,
     });
     notices = service;
     closeNotices = await startNotificationWorker(

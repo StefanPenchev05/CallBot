@@ -1,4 +1,9 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { Telegram } from 'telegraf';
+import { telegramVoice } from '../src/voice/transport.js';
+import { run, wav } from '../src/voice/audio.js';
 import mongoose from 'mongoose';
 import { Redis } from 'ioredis';
 import request from 'supertest';
@@ -100,7 +105,15 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
   () => {
     const db = 'dot_' + randomUUID().replaceAll('-', '') + '_test';
     let redis: Redis;
+    let opus: Buffer;
     beforeAll(async () => {
+      opus = await run(
+        env.FFMPEG_EXECUTABLE,
+        ['-f', 'wav', '-i', 'pipe:0', '-c:a', 'libopus', '-f', 'ogg', 'pipe:1'],
+        wav(Buffer.alloc(3200)),
+        32000,
+        AbortSignal.timeout(5000),
+      );
       await mongoose.connect(process.env.TEST_MONGODB_URI ?? 'mongodb://localhost:27018/test', {
         dbName: db,
       });
@@ -161,7 +174,7 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
         {
           text: vi.fn(async () => 9),
           voice: vi.fn(async () => 10),
-          synthesize: vi.fn(async () => Buffer.from('fixture')),
+          synthesize: vi.fn(async () => opus),
         },
       );
       const app = createApp({
@@ -304,7 +317,7 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
     const media = () => ({
       text: vi.fn(async (_text: string) => 71),
       voice: vi.fn(async (_audio: Buffer) => 72),
-      synthesize: vi.fn(async (_text: string) => Buffer.from('synthetic audio')),
+      synthesize: vi.fn(async (_text: string) => opus),
     });
     it('sends independent text and voice receipts with durable request and event deduplication', async () => {
       const io = media(),
@@ -325,8 +338,11 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
       await service.tick();
       await new Notifications(local, io).tick();
       expect(io.text).toHaveBeenCalledOnce();
-      expect(io.synthesize).toHaveBeenCalledWith('Synthetic\nRead issue forty two.');
-      expect(io.voice).toHaveBeenCalledWith(Buffer.from('synthetic audio'));
+      expect(io.synthesize).toHaveBeenCalledWith(
+        'Synthetic\nRead issue forty two.',
+        expect.any(Function),
+      );
+      expect(io.voice).toHaveBeenCalledWith(opus);
       expect(await service.status('combined')).toMatchObject({
         text: { state: 'delivered', telegramMessageId: 71 },
         voice: { state: 'delivered', telegramMessageId: 72 },
@@ -537,6 +553,102 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
         await queue.close();
         await workerRedis.quit();
       }
+    });
+    it('sends Opus through the shared multipart transport and holds an upload whose response is lost', async () => {
+      await Dispatch.deleteMany({});
+      const received: Buffer[] = [];
+      const endpoint = createServer(async (req, res) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        received.push(Buffer.concat(chunks));
+        if (received.length === 1) {
+          req.socket.destroy();
+          return;
+        }
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ ok: true, result: { message_id: 1234 } }));
+      });
+      endpoint.listen(0, '127.0.0.1');
+      await once(endpoint, 'listening');
+      try {
+        const address = endpoint.address();
+        if (!address || typeof address === 'string') throw Error('fixture port unavailable');
+        const transport = telegramVoice(
+          env,
+          new Telegram('fixture', { apiRoot: 'http://127.0.0.1:' + address.port }),
+        );
+        const svc = new Notifications(
+          { ...env, KOKORO_MODEL_DIR: '/fixture' },
+          { ...media(), voice: async (buf) => (await transport.audio(13, buf)).message_id },
+        );
+        const submit = (id: string) => svc.enqueue({ ...payload(id), deliveryMode: 'voice' });
+        await submit('lost-voice');
+        await svc.tick();
+        await submit('lost-voice');
+        await svc.tick();
+        expect(await svc.status('lost-voice')).toMatchObject({
+          voice: {
+            state: 'delivery_unknown',
+            failureStage: 'telegram_upload',
+            failureCode: 'ECONNRESET',
+          },
+        });
+        expect(received).toHaveLength(1);
+        expect(received[0]!.includes(opus)).toBe(true);
+        expect(received[0]!.includes(Buffer.from('filename="chief.ogg"'))).toBe(true);
+        await submit('fresh-voice');
+        await svc.tick();
+        expect(await svc.status('fresh-voice')).toMatchObject({
+          voice: { state: 'delivered', telegramMessageId: 1234 },
+        });
+      } finally {
+        endpoint.close();
+        await once(endpoint, 'close');
+      }
+    });
+    it('keeps pre-upload accounting and encoding failures retryable without an ambiguous send', async () => {
+      await Dispatch.deleteMany({});
+      const io = media(),
+        svc = new Notifications({ ...env, KOKORO_MODEL_DIR: '/fixture' }, io);
+      await svc.enqueue({ ...payload('before-upload'), deliveryMode: 'voice' });
+      vi.spyOn(Dispatch, 'create').mockRejectedValueOnce(new Error('database unavailable'));
+      try {
+        await expect(svc.tick()).rejects.toThrow('database unavailable');
+      } finally {
+        vi.restoreAllMocks();
+      }
+      expect(await svc.status('before-upload')).toMatchObject({ voice: { state: 'pending' } });
+      io.synthesize.mockResolvedValueOnce(Buffer.from('invalid'));
+      await svc.tick();
+      expect(await svc.status('before-upload')).toMatchObject({
+        voice: { state: 'pending', failureCode: 'INVALID_OPUS' },
+      });
+      expect(io.voice).not.toHaveBeenCalled();
+      await Notice.updateOne({ id: 'before-upload' }, { $unset: { 'voice.next': 1 } });
+      await svc.tick();
+      expect(io.voice).toHaveBeenCalledOnce();
+    });
+    it('retries a confirmed Telegram receipt write without submitting the audio twice', async () => {
+      await Dispatch.deleteMany({});
+      const io = media(),
+        svc = new Notifications({ ...env, KOKORO_MODEL_DIR: '/fixture' }, io);
+      await svc.enqueue({ ...payload('receipt-write'), deliveryMode: 'voice' });
+      io.voice.mockImplementationOnce(async () => {
+        vi.spyOn(Notice, 'updateMany').mockRejectedValueOnce(
+          new Error('database connection dropped'),
+        );
+        return 81;
+      });
+      try {
+        await svc.tick();
+        await svc.tick();
+      } finally {
+        vi.restoreAllMocks();
+      }
+      expect(await svc.status('receipt-write')).toMatchObject({
+        voice: { state: 'delivered', telegramMessageId: 81 },
+      });
+      expect(io.voice).toHaveBeenCalledOnce();
     });
   },
 );

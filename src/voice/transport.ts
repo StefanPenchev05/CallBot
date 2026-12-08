@@ -8,7 +8,7 @@ export interface VoiceTransport {
   text(owner: number, text: string, disablePreview?: boolean): Promise<unknown>;
   audio(owner: number, audio: Buffer): Promise<unknown>;
 }
-export function telegramVoice(env: Env, telegram: Telegram): VoiceTransport {
+export function telegramVoice(env: Env, telegram: Telegram) {
   return {
     activity: (owner) => telegram.sendChatAction(owner, 'typing'),
     receive: async (file, signal) =>
@@ -30,5 +30,5 @@ export function telegramVoice(env: Env, telegram: Telegram): VoiceTransport {
           audio.toString('ascii', 0, 4) === 'OggS' ? 'chief.ogg' : 'chief.mp3',
         ),
       ),
-  };
+  } satisfies VoiceTransport;
 }

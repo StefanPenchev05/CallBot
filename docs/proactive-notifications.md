@@ -48,3 +48,9 @@ The foreground wait uses `LLM_TIMEOUT_MS`. Correlated answers can arrive for up 
 5. Decline a new send with ID `phase3-decline-01`. Confirm no message arrives and status is unknown. To test decisions, ask Chief to send another synthetic text notice with ID `atlas`, `decisionRequested:true` and a fictional event ID. Say “yes” as a fresh message, then use Telegram **Reply** on the original notification and say “prepare a synthetic draft only”. Verify Chief receives the decision metadata and returns the correlated response. No mail operation is needed for any test.
 
 Use fresh IDs on a later acceptance run. Quiet hours, rate limits and normal processing may leave an authorized request pending before Telegram accepts it.
+
+### Voice upload retest after an unknown receipt
+
+Leave `phase3-voice-01` in its recorded state. Restart the local acceptance launcher with the rebuilt server. In Chief, request `send_voice_briefing` with request ID `phase3-voice-02`, source `general`, title “Voice check” and message “Stefan, this is a synthetic voice delivery check.” Omit the related event ID. Review and approve once. Query `get_delivery_status` with the fresh ID and check the private chat for a playable note. A passing test has both a Telegram message ID and owner-confirmed playback.
+
+The launcher logs processing stages under a request reference consisting of the first 20 hex characters of SHA-256 of the request ID. For the retest, obtain it locally using `printf %s phase3-voice-02 | shasum -a 256 | cut -c1-20`. Inspect the encoding byte count, upload start, Telegram acceptance, and receipt persistence. Failures expose an allowlisted code when available. Pre-connection DNS failures and refused connections can retry. A lost response after a possible upload remains held for inspection.

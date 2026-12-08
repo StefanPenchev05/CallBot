@@ -4,6 +4,8 @@ import { z } from 'zod';
 import type { Env } from '../config/env.js';
 import { Preference } from '../models/Preference.model.js';
 import { Conversation } from '../models/Conversation.model.js';
+import { failureCode, noticeLog } from './notification-log.js';
+import type { SpeechStage } from '../voice/speech.js';
 import { normalizeSpeech } from '../voice/normalize.js';
 import { AppError } from '../utils/errors.js';
 
@@ -38,6 +40,8 @@ const channelSchema = new Schema(
     telegramId: Number,
     acceptedAt: Date,
     next: Date,
+    failureStage: String,
+    failureCode: String,
   },
   { _id: false },
 );
@@ -81,7 +85,7 @@ type Row = InferSchemaType<typeof schema> & { _id: Types.ObjectId };
 type Channel = 'text' | 'voice';
 const channels: Channel[] = ['text', 'voice'];
 export interface NotificationMedia {
-  synthesize(text: string): Promise<Buffer>;
+  synthesize(text: string, stage: (stage: SpeechStage) => void): Promise<Buffer>;
   text(text: string): Promise<number>;
   voice(audio: Buffer): Promise<number>;
 }
@@ -110,6 +114,8 @@ function view(n: Row) {
     state: n[c].state,
     telegramMessageId: n[c].telegramId,
     acceptedAt: n[c].acceptedAt,
+    failureStage: n[c].failureStage,
+    failureCode: n[c].failureCode,
   });
   return { requestId: n.id, text: summary('text'), voice: summary('voice'), expiresAt: n.expires };
 }
@@ -130,6 +136,7 @@ export class Notifications {
     return row ? view(row) : { requestId: id, status: 'unknown' };
   }
   async enqueue(input: Input, fence?: Fence) {
+    noticeLog(input.requestId, input.deliveryMode ?? 'policy', 'request_received');
     if (!(await Preference.exists({ ownerId: this.owner, chatId: this.owner })))
       throw new AppError('OWNER_NOT_INITIALIZED');
     const mode =
@@ -169,6 +176,7 @@ export class Notifications {
         text: { state: mode === 'voice' ? 'unused' : 'pending' },
         voice: { state: mode === 'text' ? 'unused' : 'pending' },
       });
+      noticeLog(input.requestId, mode!, 'persisted');
       return view(row.toObject());
     } catch (error) {
       if ((error as { code?: number }).code !== 11000) throw error;
@@ -297,14 +305,31 @@ export class Notifications {
       claimed: Row[] = [];
     let audio: Buffer | undefined;
     const n = batch[0]!;
+    const started = Date.now();
+    noticeLog(n.id, c, 'worker_started');
     if (c === 'voice') {
+      let stage: SpeechStage | 'normalization' = 'normalization';
       try {
-        audio = await this.media.synthesize(normalizeSpeech(content(n)));
-      } catch {
-        await this.retry(n, c, 'pending');
+        noticeLog(n.id, c, stage);
+        audio = await this.media.synthesize(normalizeSpeech(content(n)), (next) => {
+          stage = next;
+          noticeLog(n.id, c, next, { ms: Date.now() - started });
+        });
+        stage = 'encoding';
+        if (
+          audio.toString('ascii', 0, 4) !== 'OggS' ||
+          audio.toString('ascii', 27 + audio[26]!, 35 + audio[26]!) !== 'OpusHead'
+        )
+          throw new AppError('INVALID_OPUS');
+        noticeLog(n.id, c, 'encoded', { bytes: audio.length, ms: Date.now() - started });
+      } catch (error) {
+        const code = failureCode(error);
+        noticeLog(n.id, c, stage, { failure: code, ms: Date.now() - started });
+        await this.retry(n, c, 'pending', undefined, 0, stage, code);
         return;
       }
     }
+    let counted = false;
     for (const item of batch) {
       if (
         item.session &&
@@ -327,6 +352,15 @@ export class Notifications {
       }
       const now = new Date();
       if (quiet(this.env, item.priority!, now)) continue;
+      if (!counted) {
+        try {
+          await Dispatch.create({ owner: this.owner, at: now });
+        } catch (error) {
+          noticeLog(n.id, c, 'dispatch_accounting', { failure: failureCode(error) });
+          throw error;
+        }
+        counted = true;
+      }
       const write = await Notice.updateOne(
         {
           _id: item._id,
@@ -339,25 +373,47 @@ export class Notifications {
       if (write.modifiedCount) claimed.push(item);
     }
     if (!claimed.length) return;
-    await Dispatch.create({ owner: this.owner, at: new Date() });
+
     const filter = { owner: this.owner, [c + '.token']: token };
+    const uploadAt = Date.now();
+    for (const item of claimed) noticeLog(item.id, c, 'telegram_upload_started');
     let telegramId: number;
     try {
       telegramId =
         c === 'voice'
           ? await this.media.voice(audio!)
           : await this.media.text(claimed.map(content).join('\n\n'));
-      if (!Number.isSafeInteger(telegramId) || telegramId <= 0) throw Error();
+      if (!Number.isSafeInteger(telegramId) || telegramId <= 0)
+        throw new AppError('INVALID_TELEGRAM_RECEIPT');
     } catch (error) {
       const response = (
         error as { response?: { error_code: number; parameters?: { retry_after: number } } }
       )?.response;
-      if (response?.error_code === 429) {
+      const code = failureCode(error);
+      for (const item of claimed)
+        noticeLog(item.id, c, 'telegram_upload_failed', {
+          failure: code,
+          ms: Date.now() - uploadAt,
+        });
+      if (
+        response?.error_code === 429 ||
+        ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'].includes(code)
+      ) {
         for (const item of claimed)
-          await this.retry(item, c, 'sending', token, response.parameters?.retry_after);
+          await this.retry(
+            item,
+            c,
+            'sending',
+            token,
+            response?.parameters?.retry_after,
+            'telegram_upload',
+            code,
+          );
       } else
         await Notice.updateMany(filter, {
           $set: {
+            [c + '.failureCode']: code,
+            [c + '.failureStage']: 'telegram_upload',
             [c + '.state']:
               response && response.error_code >= 400 && response.error_code < 500
                 ? 'failed'
@@ -366,20 +422,52 @@ export class Notifications {
         });
       return;
     }
-    await Notice.updateMany(filter, {
-      $set: {
-        [c + '.state']: 'delivered',
-        [c + '.telegramId']: telegramId,
-        [c + '.acceptedAt']: new Date(),
-      },
-    });
+    for (const item of claimed)
+      noticeLog(item.id, c, 'telegram_accepted', {
+        messageId: telegramId,
+        ms: Date.now() - uploadAt,
+      });
+    // Retrying this acknowledgement never repeats the Telegram operation.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const saved = await Notice.updateMany(filter, {
+          $set: {
+            [c + '.state']: 'delivered',
+            [c + '.telegramId']: telegramId,
+            [c + '.acceptedAt']: new Date(),
+          },
+          $unset: { [c + '.failureCode']: 1, [c + '.failureStage']: 1 },
+        });
+        if (saved.matchedCount !== claimed.length) throw new Error('receipt count mismatch');
+        for (const item of claimed)
+          noticeLog(item.id, c, 'receipt_persisted', { messageId: telegramId });
+        break;
+      } catch (error) {
+        for (const item of claimed)
+          noticeLog(item.id, c, 'receipt_write_failed', {
+            failure: failureCode(error),
+            messageId: telegramId,
+          });
+        if (attempt === 2) throw error;
+      }
+    }
   }
-  private async retry(n: Row, c: Channel, state: string, token?: string, after = 0) {
+  private async retry(
+    n: Row,
+    c: Channel,
+    state: string,
+    token?: string,
+    after = 0,
+    stage = 'synthesis',
+    code = 'unclassified',
+  ) {
     const attempts = n[c].attempts + 1;
     await Notice.updateOne(
       { _id: n._id, [c + '.state']: state, ...(token ? { [c + '.token']: token } : {}) },
       {
         $set: {
+          [c + '.failureCode']: code,
+          [c + '.failureStage']: stage,
           [c + '.state']: attempts >= 5 ? 'failed' : 'pending',
           [c + '.next']: new Date(Date.now() + 1000 * Math.max(after, 2 ** attempts)),
         },

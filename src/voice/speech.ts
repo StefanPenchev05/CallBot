@@ -25,8 +25,13 @@ export interface Speech {
 export interface Recognition {
   transcribe(pcm: Buffer, signal: AbortSignal, originalOgg?: Buffer): Promise<Transcript>;
 }
+export type SpeechStage = 'kokoro_init' | 'synthesis' | 'encoding';
 export interface Synthesis {
-  synthesize(text: string, signal: AbortSignal): Promise<Speech>;
+  synthesize(
+    text: string,
+    signal: AbortSignal,
+    stage?: (stage: SpeechStage) => void,
+  ): Promise<Speech>;
 }
 async function boundedFile(path: string, limit: number) {
   if ((await stat(path)).size > limit) throw new AppError('SPEECH_OUTPUT_TOO_LARGE');
@@ -163,7 +168,7 @@ export function createSpeech(
           return { text, provider, language: 'en' as const, milliseconds: Date.now() - start };
         },
       ),
-    synthesize: (text, signal) =>
+    synthesize: (text, signal, stage) =>
       attempt(
         pool,
         env.TTS_PROVIDER ?? env.VOICE_PROVIDER,
@@ -203,6 +208,7 @@ export function createSpeech(
                   s,
                 );
               } else if (provider === 'kokoro') {
+                stage?.('kokoro_init');
                 await run(
                   env.KOKORO_PYTHON,
                   [
@@ -211,10 +217,16 @@ export function createSpeech(
                     env.KOKORO_VOICE,
                     String(env.KOKORO_SPEED),
                     file,
+                    ...(stage ? ['--report-ready'] : []),
                   ],
                   input,
                   4096,
                   s,
+                  stage
+                    ? (chunk) => {
+                        if (chunk.length === 1 && chunk[0] === 1) stage('synthesis');
+                      }
+                    : undefined,
                 );
               } else {
                 await access(env.PIPER_MODEL_PATH!);
@@ -238,6 +250,7 @@ export function createSpeech(
                 );
               }
               const bytes = await boundedFile(file, 49000000);
+              stage?.('encoding');
               return run(
                 env.FFMPEG_EXECUTABLE,
                 [

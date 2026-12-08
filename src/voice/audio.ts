@@ -9,6 +9,7 @@ export async function run(
   input: Buffer,
   limit: number,
   signal: AbortSignal,
+  onOutput?: (chunk: Buffer) => void,
 ) {
   signal.throwIfAborted();
   return new Promise<Buffer>((resolve, reject) => {
@@ -37,7 +38,10 @@ export async function run(
     child.stdout.on('data', (b: Buffer) => {
       bytes += b.length;
       if (bytes > limit) stop();
-      else chunks.push(b);
+      else {
+        chunks.push(b);
+        onOutput?.(b);
+      }
     });
     child.stdin.on('error', () => {});
     child.stdin.end(input);
