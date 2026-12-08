@@ -13,6 +13,7 @@ import type { SessionService } from '../conversation/session.service.js';
 import { append, lookup } from '../conversation/message.repository.js';
 import { Conversation } from '../models/Conversation.model.js';
 import { Preference } from '../models/Preference.model.js';
+import { Notice, type Notifications } from './notifications.js';
 export const eventName = 'callbot.instruction';
 export class EventBridge implements DotBridge {
   constructor(
@@ -46,10 +47,14 @@ export class EventBridge implements DotBridge {
     // Enrollment never contacts the unpinned endpoint or persists a subscription.
     if (!this.env.DOT_CALLBACK_ORIGIN && this.env.DOT_MCP_TLS_DIR) {
       const candidate = this.destination(value, false);
-      await writeFile(join(this.env.DOT_MCP_TLS_DIR, 'callback-origin.candidate'), candidate.origin + '\n', {
-        mode: 0o600,
-        flag: 'wx',
-      }).catch((error: NodeJS.ErrnoException) => {
+      await writeFile(
+        join(this.env.DOT_MCP_TLS_DIR, 'callback-origin.candidate'),
+        candidate.origin + '\n',
+        {
+          mode: 0o600,
+          flag: 'wx',
+        },
+      ).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'EEXIST') throw error;
       });
       throw new AppError('DOT_CALLBACK_PIN_REQUIRED');
@@ -127,7 +132,11 @@ export class EventBridge implements DotBridge {
       eventId: input.requestId,
       name: eventName,
       timestamp: record.createdAt.toISOString(),
-      data: { requestId: input.requestId, text: input.text },
+      data: {
+        requestId: input.requestId,
+        text: input.text,
+        ...(record.decision?.notificationId ? { decision: record.decision } : {}),
+      },
       cursor: null,
     });
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -135,15 +144,28 @@ export class EventBridge implements DotBridge {
         owner: this.owner,
         expires: { $gt: new Date() },
       }).lean();
-      if (!sub) throw new AppError('DOT_NO_SUBSCRIPTION');
+      if (!sub || (record.subscription && record.subscription !== sub.identity))
+        throw new AppError('DOT_NO_SUBSCRIPTION');
       const unwrap = (v: string) => decrypt(v, this.env.ENCRYPTION_KEY!, this.context);
       const keys = [unwrap(sub.key)];
       if (sub.previousKey && sub.rotateUntil && sub.rotateUntil > new Date())
         keys.push(unwrap(sub.previousKey));
-      await DotReceipt.updateOne(
-        { owner: this.owner, id: input.requestId, state: 'pending' },
+      if (
+        !record.session ||
+        !record.transportId ||
+        !(await this.currentTurn(record.session, record.sequence, record.transportId))
+      )
+        throw new AppError('DOT_REQUEST_CLOSED');
+      const claim = await DotReceipt.updateOne(
+        {
+          _id: record._id,
+          state: 'pending',
+          expires: { $gt: new Date() },
+          subscription: { $in: [null, sub.identity] },
+        },
         { $set: { subscription: sub.identity } },
       );
+      if (!claim.matchedCount) return;
       const url = this.destination(unwrap(sub.destination));
       await DotReceipt.updateOne(
         { _id: record._id, eventStartedAt: null },
@@ -196,7 +218,101 @@ export class EventBridge implements DotBridge {
       await delay(350, undefined, { signal });
     }
   }
+  async recoverPublication() {
+    const now = new Date();
+    const r = await DotReceipt.findOneAndUpdate(
+      {
+        owner: this.owner,
+        kind: 'turn',
+        state: 'pending',
+        retryEventAt: { $lte: now },
+        expires: { $gt: now },
+      },
+      { $set: { retryEventAt: new Date(Date.now() + 60000) } },
+      { sort: { retryEventAt: 1 }, returnDocument: 'after' },
+    ).lean();
+    if (!r?.session || !r.transportId) return;
+    const sub = await DotSubscription.findOne({ owner: this.owner, expires: { $gt: now } }).lean();
+    if (!sub || (r.subscription && r.subscription !== sub.identity)) return;
+    if (!(await this.currentTurn(r.session, r.sequence, r.transportId))) {
+      await DotReceipt.updateOne({ _id: r._id, state: 'pending' }, { $set: { state: 'closed' } });
+      return;
+    }
+    const original = await lookup(this.owner, r.transportId, 'user');
+    if (original?.conversationId === r.session && original.sequence === r.sequence)
+      await this.submitInstruction(
+        { requestId: r.id, text: original.content },
+        AbortSignal.timeout(35000),
+      );
+  }
+  private async currentTurn(
+    session: string,
+    sequence: number | null | undefined,
+    transportId: string,
+  ) {
+    return (
+      !!(await Conversation.exists({
+        _id: session,
+        ownerId: this.owner,
+        status: 'active',
+        sequence,
+      })) &&
+      !(await Preference.exists({
+        ownerId: this.owner,
+        $or: [
+          { cancelThrough: { $gte: Number(transportId) } },
+          { lastSessionCommand: { $gte: Number(transportId) } },
+        ],
+      }))
+    );
+  }
+  // Only release an answer to the current session and an uncancelled owner turn.
+  async forwardLate(notices: Notifications) {
+    const now = new Date();
+    const r = await DotReceipt.findOneAndUpdate(
+      {
+        owner: this.owner,
+        kind: 'turn',
+        $or: [
+          { state: { $in: ['answered', 'forwarding'] }, waitUntil: { $lte: now } },
+          { state: 'consuming', updatedAt: { $lte: new Date(+now - 120000) } },
+        ],
+        expires: { $gt: now },
+      },
+      { $set: { state: 'forwarding' } },
+      { returnDocument: 'after' },
+    ).lean();
+    if (!r?.session || !r.transportId || !r.answer || r.sequence == null) return;
+    if (await this.currentTurn(r.session, r.sequence, r.transportId)) {
+      await notices.enqueue(
+        {
+          requestId: 'late_' + r.id,
+          source: 'general',
+          title: 'Chief’s reply',
+          message: r.answer,
+          priority: 'normal',
+          deliveryMode: 'text',
+          decisionRequested: false,
+          expiresAt: r.expires.toISOString(),
+        },
+        { session: r.session, sequence: r.sequence, transportId: r.transportId },
+      );
+    }
+    await DotReceipt.updateOne(
+      { _id: r._id, state: 'forwarding' },
+      { $set: { state: 'closed' }, $unset: { answer: 1 } },
+    );
+  }
   async reply(id: string, answer: string) {
+    const answerHash = createHash('sha256').update(answer).digest('hex');
+    const acknowledged = await DotReceipt.exists({
+      owner: this.owner,
+      id,
+      kind: 'turn',
+      answerHash,
+      expires: { $gt: new Date() },
+    });
+    if (acknowledged) return { id, status: 'received' };
     const r = await DotReceipt.findOne({
       owner: this.owner,
       id,
@@ -206,25 +322,24 @@ export class EventBridge implements DotBridge {
     }).lean();
     if (
       !r ||
+      !r.subscription ||
+      !r.session ||
+      !r.transportId ||
+      !(await this.currentTurn(r.session, r.sequence, r.transportId)) ||
       !(await DotSubscription.exists({
         owner: this.owner,
         identity: r.subscription,
         expires: { $gt: new Date() },
-      })) ||
-      !(await Conversation.exists({
-        ownerId: this.owner,
-        _id: r.session,
-        status: 'active',
-        sequence: r.sequence,
       }))
     )
       throw new AppError('DOT_REQUEST_CLOSED');
     if (r.answer === answer) return { id, status: 'received' };
     const write = await DotReceipt.updateOne(
       { _id: r._id, state: { $in: ['pending', 'accepted'] } },
-      { $set: { answer, state: 'answered', replyAt: new Date() } },
+      { $set: { answer, answerHash, state: 'answered', replyAt: new Date() } },
     );
-    if (!write.modifiedCount) throw new AppError('DOT_REPLY_CONFLICT');
+    if (!write.modifiedCount && !(await DotReceipt.exists({ _id: r._id, answerHash })))
+      throw new AppError('DOT_REPLY_CONFLICT');
     return { id, status: 'received' };
   }
   async notification(id: string) {
@@ -264,8 +379,9 @@ export function dotResponder(
   bridge?: DotBridge,
 ): TurnResponder {
   return {
-    async respond(text, actor, transportId, cancellation) {
+    async respond(text, actor, transportId, cancellation, _spoken, replyTo) {
       const ownerId = env.TELEGRAM_OWNER_ID;
+      const waitUntil = new Date(Date.now() + env.LLM_TIMEOUT_MS);
       const timer = AbortSignal.timeout(env.LLM_TIMEOUT_MS);
       const signal = cancellation ? AbortSignal.any([timer, cancellation]) : timer;
       let prepared: { id: string; session: string; sequence: number; content: string } | undefined;
@@ -281,20 +397,54 @@ export function dotResponder(
           Number(transportId) <= Math.max(pref?.lastSessionCommand ?? 0, pref?.cancelThrough ?? 0)
         )
           throw new AppError('DOT_REQUEST_CLOSED');
+        const pending = {
+          owner: ownerId,
+          decision: true,
+          expires: { $gt: new Date() },
+          $or: [{ 'text.state': 'delivered' }, { 'voice.state': 'delivered' }],
+        };
+        const match = /^decision\s+([A-Za-z0-9_-]{1,80})[,:]?\s+(.+)$/is.exec(text.trim());
+        const quoted = replyTo
+          ? await Notice.findOne({
+              owner: ownerId,
+              decision: true,
+              $or: [{ 'text.telegramId': replyTo }, { 'voice.telegramId': replyTo }],
+            })
+              .select('id')
+              .lean()
+          : undefined;
+        if (match && replyTo && quoted?.id !== match[1])
+          return 'The quoted notification and decision ID do not match.';
+        const decisionId = match?.[1] ?? quoted?.id;
+        if (
+          !decisionId &&
+          /^(yes|no|ok(?:ay)?|approve(?:d)?|do it|send it|go ahead)[.!?]*$/i.test(text.trim()) &&
+          (await Notice.exists(pending))
+        )
+          return 'Which notification do you mean? Reply with Decision, its request ID, and your response.';
         const session = await sessions.resume();
         const scope = { ownerId, conversationId: session._id };
         const prior = await lookup(ownerId, transportId, 'user');
         if (prior && (prior.conversationId !== session._id || prior.sequence !== session.sequence))
           throw new AppError('DOT_REQUEST_CLOSED');
+        const id = createHash('sha256')
+          .update(ownerId + '|' + session._id + '|' + transportId)
+          .digest('hex');
+        const decision = decisionId
+          ? await Notice.findOneAndUpdate(
+              { ...pending, id: decisionId, decisionTurn: { $in: [null, id] } },
+              { $set: { decisionTurn: id } },
+              { returnDocument: 'after' },
+            ).lean()
+          : undefined;
+        if (decisionId && !decision)
+          return 'That decision is unavailable. Check the notification ID.';
         const user =
           prior ??
           (await append(scope, 'user', text, transportId, env.MESSAGE_RETENTION_DAYS, {
             expectedSequence: session.sequence,
           }));
         if (user.conversationId !== session._id) throw new AppError('DOT_REQUEST_CLOSED');
-        const id = createHash('sha256')
-          .update(ownerId + '|' + session._id + '|' + transportId)
-          .digest('hex');
         await DotReceipt.updateOne(
           { owner: ownerId, id },
           {
@@ -304,7 +454,16 @@ export function dotResponder(
               session: session._id,
               sequence: user.sequence,
               state: 'pending',
-              expires: new Date(Date.now() + env.LLM_TIMEOUT_MS),
+              decision: decision
+                ? {
+                    notificationId: decision.id,
+                    source: decision.source,
+                    relatedEventId: decision.eventKey?.slice(decision.source!.length + 1),
+                  }
+                : undefined,
+              waitUntil,
+              retryEventAt: new Date(Date.now() + env.LLM_TIMEOUT_MS + 30000),
+              expires: new Date(Date.now() + 86400000),
             },
           },
           { upsert: true },
@@ -321,6 +480,11 @@ export function dotResponder(
           signal.throwIfAborted();
           const cached = await lookup(ownerId, transportId, 'assistant');
           if (cached) return cached.content;
+          const claim = await DotReceipt.updateOne(
+            { owner: ownerId, id: turn.id, state: 'answered' },
+            { $set: { state: 'consuming' } },
+          );
+          if (!claim.modifiedCount) return 'Chief’s reply is being handled separately.';
           await append(
             { ownerId, conversationId: turn.session },
             'assistant',
@@ -329,17 +493,18 @@ export function dotResponder(
             env.MESSAGE_RETENTION_DAYS,
             { expectedSequence: turn.sequence, model: 'personal-dot' },
           );
+          await DotReceipt.updateOne(
+            { owner: ownerId, id: turn.id, state: 'consuming' },
+            { $set: { state: 'closed' }, $unset: { answer: 1 } },
+          );
           return answer;
         });
       } catch (e) {
         if (e instanceof AppError && e.code === 'DOT_NO_SUBSCRIPTION')
-          return 'Chief has no active CallBot event subscription. Please open your Dot in ChatGPT.';
+          return 'Chief has no active CallBot event subscription. Open Chief in ChatGPT to resume monitoring. This turn can retry while it remains current.';
+        if (timer.aborted && !cancellation?.aborted)
+          return 'Chief is still working. A later reply can arrive separately while this session remains current.';
         throw e;
-      } finally {
-        await DotReceipt.updateOne(
-          { owner: ownerId, id: turn.id },
-          { $set: { state: 'closed' }, $unset: { answer: 1 } },
-        );
       }
     },
   };

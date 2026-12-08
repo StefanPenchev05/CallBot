@@ -14,7 +14,7 @@ export interface BotServices {
   dotBrief?(actor:Actor,id:number):Promise<string>;
   brief(updateId: number): Promise<void>;
   session(cmd: Command, actor: Actor, id: number): Promise<string>;
-  chat(text: string, actor: Actor, id: number): Promise<string>;
+  chat(text: string, actor: Actor, id: number, replyTo?: number): Promise<string>;
   gmailLink?(): Promise<string>;
 }
 const HELP =
@@ -122,6 +122,7 @@ export function createBot(env: Env, services: BotServices) {
       {
         id: ctx.message.message_id,
         updateId: ctx.update.update_id,
+        replyTo: ctx.message.reply_to_message?.message_id,
         fileId: clip.file_id,
         seconds: clip.duration,
         bytes: clip.file_size,
@@ -133,7 +134,7 @@ export function createBot(env: Env, services: BotServices) {
     if (services.turn) {
       const result = await services.turn(
         { userId: ctx.from.id, chatId: ctx.chat.id, chatType: ctx.chat.type },
-        { id: ctx.message.message_id, updateId: ctx.update.update_id, text: ctx.message.text },
+        { id: ctx.message.message_id, updateId: ctx.update.update_id, text: ctx.message.text, replyTo:ctx.message.reply_to_message?.message_id },
       );
       if (result) await ctx.reply(result);
       return;
@@ -146,6 +147,7 @@ export function createBot(env: Env, services: BotServices) {
         chatType: ctx.chat.type,
       },
       ctx.message.message_id,
+      ...(ctx.message.reply_to_message ? [ctx.message.reply_to_message.message_id] : []),
     );
     await ctx.reply(answer.slice(0, 4000));
   });

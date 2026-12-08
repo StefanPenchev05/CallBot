@@ -23,6 +23,7 @@ export type Incoming = {
   updateId: number;
   text?: string;
   fileId?: string;
+  replyTo?:number;
   seconds?: number;
   bytes?: number;
 };
@@ -98,6 +99,7 @@ export class VoiceConversation {
           updateId: input.updateId,
           text: input.text,
           fileId: input.fileId,
+          replyTo:input.replyTo,
         });
         accepted = true;
         break;
@@ -259,6 +261,7 @@ export class VoiceConversation {
               String(job.messageId),
               signal,
               speak,
+              ...(job.replyTo?[job.replyTo]:[]),
             );
             if (
               await StoredMessage.exists({

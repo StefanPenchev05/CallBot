@@ -1,3 +1,7 @@
+import { startNotificationWorker } from './dot/notification-worker.js';
+import { Input } from 'telegraf';
+import { Notifications } from './dot/notifications.js';
+import { InferencePool } from './voice/inference.js';
 import { telegramVoice } from './voice/transport.js';
 import 'dotenv/config';
 import mongoose from 'mongoose';
@@ -94,7 +98,8 @@ async function main() {
         sessions,
       )
     : dotResponder(env, sessions, bridge);
-  const speech = createSpeech(env);
+  const pool = new InferencePool(env.VOICE_WORKER_CONCURRENCY);
+  const speech = createSpeech(env, pool);
   let voice: VoiceConversation | undefined;
   const bot: ReturnType<typeof createBot> = createBot(env, {
     dotBrief: !provider
@@ -137,7 +142,8 @@ async function main() {
     brief: async (updateId) => {
       await queues.briefing.add('manual-briefing', {}, { jobId: `telegram-${updateId}` });
     },
-    chat: (text, actor, id) => assistant.respond(text, actor, String(id)),
+    chat: (text, actor, id, replyTo) =>
+      assistant.respond(text, actor, String(id), undefined, false, replyTo),
     session: (cmd, actor, id) => sessions.command(cmd, actor, id),
     gmailLink: oauth ? () => oauth.authorizationLink() : undefined,
   });
@@ -188,8 +194,12 @@ async function main() {
           voice: env.ENABLE_VOICE_BRIEFINGS
             ? {
                 generate: async (text: string) =>
-                  (await speech.synthesize(normalizeSpeech(text), AbortSignal.timeout(env.VOICE_JOB_TIMEOUT_MS)))
-                    .audio,
+                  (
+                    await speech.synthesize(
+                      normalizeSpeech(text),
+                      AbortSignal.timeout(env.VOICE_JOB_TIMEOUT_MS),
+                    )
+                  ).audio,
               }
             : undefined,
           sources: () => sourceStatuses(env),
@@ -203,9 +213,44 @@ async function main() {
     },
     env.QUEUE_PREFIX,
   );
+  let notices: Notifications | undefined;
+  let closeNotices: (() => Promise<void>) | undefined;
+  if (bridge) {
+    const local = createSpeech(
+      {
+        ...env,
+        TTS_PROVIDER: 'kokoro',
+        TTS_FALLBACK_PROVIDER: undefined,
+        KOKORO_VOICE: 'bm_george',
+        KOKORO_SPEED: 0.85,
+      },
+      pool,
+    );
+    const owner = env.TELEGRAM_OWNER_ID;
+    const service = new Notifications(env, {
+      synthesize: async (text) =>
+        (await local.synthesize(text, AbortSignal.timeout(env.TTS_TIMEOUT_MS))).audio,
+      text: async (text) =>
+        (
+          await bot.telegram.sendMessage(owner, text, {
+            link_preview_options: { is_disabled: true },
+          })
+        ).message_id,
+      voice: async (audio) =>
+        (await bot.telegram.sendVoice(owner, Input.fromBuffer(audio, 'chief.ogg'))).message_id,
+    });
+    notices = service;
+    closeNotices = await startNotificationWorker(
+      env.QUEUE_PREFIX,
+      redis,
+      workerRedis,
+      service,
+      bridge,
+    );
+  }
   let stopping = false;
   let telegramReady = false;
-  const router = bridge ? dotMcp(env, bridge) : undefined;
+  const router = bridge ? dotMcp(env, bridge, undefined, notices) : undefined;
   const app = createApp({
     dotRouter: env.DOT_MCP_LOCAL_PORT ? undefined : router,
     githubRouter:
@@ -231,10 +276,7 @@ async function main() {
         : undefined,
   });
   // A local tunnel profile gets a dedicated MCP listener with no operational routes.
-  const mcpServer =
-    router && env.DOT_MCP_LOCAL_PORT
-      ? listenDotIngress(router, env)
-      : undefined;
+  const mcpServer = router && env.DOT_MCP_LOCAL_PORT ? listenDotIngress(router, env) : undefined;
   const server = app.listen(
     { port: env.PORT, host: env.DOT_MCP_LOCAL_PORT ? '127.0.0.1' : undefined },
     () => logger.info({ port: env.PORT }, 'CallBot listening'),
@@ -253,6 +295,7 @@ async function main() {
     } catch {
       /* Polling may not have started or webhook mode is active. */
     }
+    await closeNotices?.();
     await voice?.close();
     await Promise.all(workers.map((w) => w.close()));
     await Promise.all(Object.values(queues).map((q) => q.close()));

@@ -16,6 +16,20 @@ function isCanonicalResource(value: string) {
   return url.pathname === '/mcp' || tunnelPath.test(url.pathname);
 }
 export const dotConfig = {
+  NOTICE_QUIET_HOURS: z
+    .string()
+    .regex(/^(?:|(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d)$/)
+    .default(''),
+  NOTICE_URGENT_OVERRIDE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  NOTICE_PRIORITY_MODES: z
+    .string()
+    .regex(/^(text|voice|both)(,(text|voice|both)){3}$/)
+    .default('text,text,text,both'),
+  NOTICE_RATE_PER_MINUTE: z.coerce.number().int().min(1).max(60).default(10),
+  NOTICE_AGGREGATE_SECONDS: z.coerce.number().int().min(0).max(3600).default(0),
   ASSISTANT_MODE: z.enum(['dot', 'explicit-fallback']).default('dot'),
   ENABLE_DOT_MCP: z
     .enum(['true', 'false'])

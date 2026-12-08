@@ -7,6 +7,7 @@ export interface TurnResponder {
     transportId: string,
     signal?: AbortSignal,
     spoken?: boolean,
+    replyTo?:number,
   ): Promise<string>;
 }
 export interface DotBridge {

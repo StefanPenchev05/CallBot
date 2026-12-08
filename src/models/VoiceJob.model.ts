@@ -11,6 +11,7 @@ const schema = new Schema(
     includeText: Boolean,
     runKey: String,
     fileId: String,
+    replyTo:Number,
     text: String,
     transcript: String,
     stt: String,

@@ -11,6 +11,15 @@ import { parseEnv } from '../src/config/env.js';
 import { createApp } from '../src/app.js';
 import { dotIngress, dotMcp } from '../src/dot/mcp.js';
 import { dotResponder, EventBridge, eventName } from '../src/dot/bridge.js';
+import { Queue } from 'bullmq';
+import { startNotificationWorker } from '../src/dot/notification-worker.js';
+import {
+  Notice,
+  Dispatch,
+  Notifications,
+  notificationInput,
+  quiet,
+} from '../src/dot/notifications.js';
 import { DotReceipt, DotSubscription } from '../src/dot/models.js';
 import { Conversation } from '../src/models/Conversation.model.js';
 import { Preference } from '../src/models/Preference.model.js';
@@ -64,17 +73,27 @@ it('defaults to Dot and refuses to construct a standalone provider', () => {
 it('records only the candidate origin and sends nothing before pinning', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dot-pin-'));
   const post = vi.fn();
-  const bridge = new EventBridge({...env, DOT_CALLBACK_ORIGIN: undefined, DOT_MCP_TLS_DIR: dir}, vi.fn(), post);
+  const bridge = new EventBridge(
+    { ...env, DOT_CALLBACK_ORIGIN: undefined, DOT_MCP_TLS_DIR: dir },
+    vi.fn(),
+    post,
+  );
   const secret = 'whsec_' + Buffer.alloc(32, 3).toString('base64');
-  const expires = Math.floor(Date.now()/1000) + 60;
+  const expires = Math.floor(Date.now() / 1000) + 60;
   try {
-    await expect(bridge.subscribe('https://user@callback.example/hidden', secret, 1000, expires)).rejects.toThrow('DOT_DESTINATION_BLOCKED');
-    await expect(bridge.subscribe('https://callback.example/hidden?key=private', secret, 1000, expires)).rejects.toThrow('DOT_CALLBACK_PIN_REQUIRED');
-    const file = join(dir,'callback-origin.candidate');
-    expect(await readFile(file,'utf8')).toBe('https://callback.example\n');
+    await expect(
+      bridge.subscribe('https://user@callback.example/hidden', secret, 1000, expires),
+    ).rejects.toThrow('DOT_DESTINATION_BLOCKED');
+    await expect(
+      bridge.subscribe('https://callback.example/hidden?key=private', secret, 1000, expires),
+    ).rejects.toThrow('DOT_CALLBACK_PIN_REQUIRED');
+    const file = join(dir, 'callback-origin.candidate');
+    expect(await readFile(file, 'utf8')).toBe('https://callback.example\n');
     expect((await stat(file)).mode & 0o777).toBe(0o600);
     expect(post).not.toHaveBeenCalled();
-  } finally { await rm(dir,{recursive:true}); }
+  } finally {
+    await rm(dir, { recursive: true });
+  }
 });
 describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
   'authenticated CallBot MCP feasibility',
@@ -86,6 +105,8 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
         dbName: db,
       });
       await Promise.all([
+        Notice.init(),
+        Dispatch.init(),
         DotReceipt.init(),
         DotSubscription.init(),
         Preference.init(),
@@ -135,9 +156,17 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
       expect(challenge.headers['www-authenticate']).toContain(
         'resource_metadata="http://127.0.0.1:3036/.well-known/oauth-protected-resource/mcp"',
       );
+      const notices = new Notifications(
+        { ...env, KOKORO_MODEL_DIR: '/fixture' },
+        {
+          text: vi.fn(async () => 9),
+          voice: vi.fn(async () => 10),
+          synthesize: vi.fn(async () => Buffer.from('fixture')),
+        },
+      );
       const app = createApp({
         ready: async () => true,
-        dotRouter: dotMcp(env, bridge, async () => keys.publicKey),
+        dotRouter: dotMcp(env, bridge, async () => keys.publicKey, notices),
       });
       const rpc = (method: string, params: object = {}, access = bearer) =>
         request(app)
@@ -166,9 +195,58 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
       ).toBe(env.DOT_MCP_RESOURCE);
       expect(
         (await rpc('tools/list')).body.result.tools.map((tool: { name: string }) => tool.name),
-      ).toEqual(['send_test_notification', 'return_turn_response', 'delivery_status']);
+      ).toEqual([
+        'send_test_notification',
+        'return_turn_response',
+        'delivery_status',
+        'send_notification',
+        'send_voice_briefing',
+        'get_delivery_status',
+        'cancel_pending_notification',
+      ]);
       expect((await rpc('events/list')).body.result.events[0].name).toBe(eventName);
       const invoke = (name: string, args: object) => rpc('tools/call', { name, arguments: args });
+      const custom = { requestId: 'custom', source: 'email', title: 'Synthetic', message: 'Test' };
+      expect((await invoke('send_notification', { ...custom, chatId: 13 })).body.error.code).toBe(
+        -32602,
+      );
+      expect(
+        (
+          await rpc(
+            'tools/call',
+            { name: 'send_notification', arguments: custom },
+            await token('other', 'callbot:bridge'),
+          )
+        ).status,
+      ).toBe(401);
+      expect(await Notice.countDocuments({ id: 'custom' })).toBe(0);
+      expect((await invoke('send_notification', custom)).body.result).toBeTruthy();
+      await notices.tick();
+      expect(await notices.status('custom')).toMatchObject({
+        text: { state: 'delivered', telegramMessageId: 9 },
+      });
+      expect(
+        (
+          await invoke('send_voice_briefing', {
+            ...custom,
+            requestId: 'wrong',
+            deliveryMode: 'text',
+          })
+        ).body.error.code,
+      ).toBe(-32602);
+      expect(
+        (await invoke('send_voice_briefing', { ...custom, requestId: 'custom-voice' })).body.result,
+      ).toBeTruthy();
+      await notices.tick();
+      const status = (await invoke('get_delivery_status', { requestId: 'custom-voice' })).body
+        .result.content[0].text;
+      expect(JSON.parse(status)).toMatchObject({
+        voice: { state: 'delivered', telegramMessageId: 10 },
+      });
+      await invoke('send_notification', { ...custom, requestId: 'cancel-me' });
+      const cancelled = (await invoke('cancel_pending_notification', { requestId: 'cancel-me' }))
+        .body.result.content[0].text;
+      expect(JSON.parse(cancelled)).toMatchObject({ text: { state: 'cancelled' } });
       const args = { requestId: 'synthetic-test' };
       await invoke('send_test_notification', args);
       await invoke('send_test_notification', args);
@@ -212,8 +290,253 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
       expect(
         (await invoke('return_turn_response', { requestId: eventId, answer: 'late' })).body.error,
       ).toBeTruthy();
+      expect((await rpc('events/subscribe', destination)).body.result.id).toBe(saved!.identity);
       await rpc('events/unsubscribe', destination);
       expect(await DotSubscription.countDocuments()).toBe(0);
+    });
+    const payload = (id: string) =>
+      notificationInput.parse({
+        requestId: id,
+        source: 'email',
+        title: 'Synthetic',
+        message: 'Read issue #42.',
+      });
+    const media = () => ({
+      text: vi.fn(async (_text: string) => 71),
+      voice: vi.fn(async (_audio: Buffer) => 72),
+      synthesize: vi.fn(async (_text: string) => Buffer.from('synthetic audio')),
+    });
+    it('sends independent text and voice receipts with durable request and event deduplication', async () => {
+      const io = media(),
+        local = { ...env, KOKORO_MODEL_DIR: '/fixture' };
+      const service = new Notifications(local, io);
+      const input = {
+        ...payload('combined'),
+        deliveryMode: 'both' as const,
+        relatedEventId: 'event',
+      };
+      await Promise.all([service.enqueue(input), service.enqueue(input)]);
+      await expect(service.enqueue({ ...input, title: 'changed' })).rejects.toThrow(
+        'REQUEST_CONFLICT',
+      );
+      expect(await service.enqueue({ ...input, requestId: 'other-id' })).toMatchObject({
+        requestId: 'combined',
+      });
+      await service.tick();
+      await new Notifications(local, io).tick();
+      expect(io.text).toHaveBeenCalledOnce();
+      expect(io.synthesize).toHaveBeenCalledWith('Synthetic\nRead issue forty two.');
+      expect(io.voice).toHaveBeenCalledWith(Buffer.from('synthetic audio'));
+      expect(await service.status('combined')).toMatchObject({
+        text: { state: 'delivered', telegramMessageId: 71 },
+        voice: { state: 'delivered', telegramMessageId: 72 },
+      });
+    });
+    it('handles expiry, cancellation, rate limits, retries and unknown outcomes after interruption', async () => {
+      await Dispatch.deleteMany({});
+      const io = media(),
+        local = { ...env, NOTICE_RATE_PER_MINUTE: 1 };
+      const service = new Notifications(local, io);
+      await service.enqueue(payload('expire'));
+      await Notice.updateOne({ id: 'expire' }, { $set: { expires: new Date(0) } });
+      await service.enqueue(payload('cancel'));
+      await service.cancel('cancel');
+      await service.enqueue(payload('restart'));
+      await Notice.updateOne(
+        { id: 'restart' },
+        { $set: { 'text.state': 'sending', 'text.started': new Date(0) } },
+      );
+      await service.enqueue(payload('retry'));
+      io.text.mockRejectedValueOnce({
+        response: { error_code: 429, parameters: { retry_after: 1 } },
+      });
+      await service.tick();
+      expect(await service.status('expire')).toMatchObject({ text: { state: 'expired' } });
+      expect(await service.status('cancel')).toMatchObject({ text: { state: 'cancelled' } });
+      expect(await service.status('restart')).toMatchObject({
+        text: { state: 'delivery_unknown' },
+      });
+      expect(await service.status('retry')).toMatchObject({ text: { state: 'pending' } });
+      await Notice.updateOne({ id: 'retry' }, { $unset: { 'text.next': 1 } });
+      await service.tick();
+      expect(io.text).toHaveBeenCalledTimes(1);
+      await Dispatch.deleteMany({});
+      await service.tick();
+      expect(io.text).toHaveBeenCalledTimes(2);
+      await Dispatch.deleteMany({});
+      await service.enqueue(payload('timeout'));
+      io.text.mockRejectedValueOnce(new Error('timeout'));
+      await service.tick();
+      await service.tick();
+      expect(await service.status('timeout')).toMatchObject({
+        text: { state: 'delivery_unknown' },
+      });
+    });
+    it('honours quiet hours, explicit urgent exceptions, policy modes and low priority digests', async () => {
+      await Dispatch.deleteMany({});
+      const io = media(),
+        local = {
+          ...env,
+          NOTICE_QUIET_HOURS: '00:00-00:00',
+          NOTICE_PRIORITY_MODES: 'text,text,voice,text',
+          NOTICE_URGENT_OVERRIDE: true,
+          KOKORO_MODEL_DIR: '/test',
+        };
+      const service = new Notifications(local, io);
+      await service.enqueue({ ...payload('quiet'), priority: 'high' });
+      await service.enqueue({ ...payload('urgent'), priority: 'urgent' });
+      await service.tick();
+      await service.tick();
+      expect(io.text).toHaveBeenCalledOnce();
+      expect(io.voice).not.toHaveBeenCalled();
+      expect(await service.status('quiet')).toMatchObject({
+        text: { state: 'unused' },
+        voice: { state: 'pending' },
+      });
+      await service.cancel('quiet');
+      const digest = new Notifications({ ...env, NOTICE_AGGREGATE_SECONDS: 60 }, io);
+      for (const id of ['one', 'two'])
+        await digest.enqueue({ ...payload(id), title: id, priority: 'low' });
+      await digest.tick();
+      expect(io.text).toHaveBeenCalledOnce();
+      await Notice.updateMany({ id: { $in: ['one', 'two'] } }, { $set: { due: new Date(0) } });
+      await digest.tick();
+      expect(io.text.mock.calls.at(-1)?.[0]).toContain('two');
+      expect(io.text.mock.calls.at(-1)?.[0]).toContain('one');
+      expect(await digest.status('two')).toMatchObject({ text: { state: 'delivered' } });
+      expect(
+        quiet(
+          { ...env, USER_TIMEZONE: 'Europe/Luxembourg', NOTICE_QUIET_HOURS: '22:00-07:00' },
+          'normal',
+          new Date('2026-06-01T21:00:00Z'),
+        ),
+      ).toBe(true);
+    });
+    it('correlates an owner decision and delivers a late signed-event response after restart', async () => {
+      await Dispatch.deleteMany({});
+      const io = media(),
+        service = new Notifications(env, io);
+      await service.enqueue({
+        ...payload('atlas'),
+        decisionRequested: true,
+        relatedEventId: 'mail42',
+      });
+      await service.tick();
+      const sessionService = new SessionService(env, redis),
+        actor = { userId: 13, chatId: 13, chatType: 'private' };
+      const posts: Record<string, string>[] = [];
+      const bridge = new EventBridge(env, vi.fn(), async (_url, _headers, body) => {
+        const event = JSON.parse(body);
+        if (event.type === 'verification')
+          return { status: 200, body: JSON.stringify({ challenge: event.challenge }) };
+        posts.push(event.data);
+        return { status: 202, body: '' };
+      });
+      const sub = await bridge.subscribe(
+        'https://callback.example/test',
+        'whsec_' + Buffer.alloc(32, 3).toString('base64'),
+        60000,
+        Math.floor(Date.now() / 1000) + 100,
+      );
+      const answer = dotResponder({ ...env, LLM_TIMEOUT_MS: 700 }, sessionService, bridge);
+      expect(await answer.respond('yes', actor, '421')).toContain('Which notification');
+      expect(posts).toHaveLength(0);
+      expect(
+        await answer.respond('Please prepare a draft.', actor, '422', undefined, true, 71),
+      ).toContain('later reply');
+      expect(posts[0]).toMatchObject({
+        decision: { notificationId: 'atlas', relatedEventId: 'mail42', source: 'email' },
+      });
+      const turnId = posts[0]!.requestId!;
+      expect(await bridge.reply(turnId, 'Draft prepared for your review.')).toMatchObject({
+        status: 'received',
+      });
+      const recovered = new EventBridge(env, vi.fn());
+      await recovered.forwardLate(service);
+      await recovered.forwardLate(service);
+      await service.tick();
+      expect(io.text.mock.calls.at(-1)?.[0]).toContain('Draft prepared');
+      expect(await service.status('late_' + turnId)).toMatchObject({
+        text: { state: 'delivered' },
+      });
+      const receipt = await DotReceipt.findOne({ id: turnId }).lean();
+      await DotReceipt.create({
+        owner: 13,
+        id: 'stale',
+        kind: 'turn',
+        state: 'accepted',
+        session: receipt!.session,
+        sequence: receipt!.sequence,
+        transportId: '423',
+        subscription: sub.id,
+        expires: new Date(Date.now() + 60000),
+      });
+      await sessionService.command('new', actor, 500);
+      await expect(bridge.reply('stale', 'wrong session')).rejects.toThrow('DOT_REQUEST_CLOSED');
+    });
+    it('recovers signed publication after expiry and reauthorization with the original event ID', async () => {
+      await DotSubscription.deleteMany({});
+      const actor = { userId: 13, chatId: 13, chatType: 'private' },
+        events: string[] = [];
+      const bridge = new EventBridge(env, vi.fn(), async (_url, _headers, body) => {
+        const data = JSON.parse(body);
+        if (data.type === 'verification')
+          return { status: 200, body: JSON.stringify({ challenge: data.challenge }) };
+        events.push(data.eventId);
+        return { status: 202, body: '' };
+      });
+      const grant = () =>
+        bridge.subscribe(
+          'https://callback.example/renew',
+          'whsec_' + Buffer.alloc(32, 7).toString('base64'),
+          60000,
+          Math.floor(Date.now() / 1000) + 120,
+        );
+      await grant();
+      await DotSubscription.updateOne({ owner: 13 }, { $set: { expires: new Date(0) } });
+      const result = await dotResponder(env, new SessionService(env, redis), bridge).respond(
+        'Synthetic retry',
+        actor,
+        '801',
+      );
+      expect(result).toContain('no active');
+      expect(events).toHaveLength(0);
+      await grant();
+      await DotReceipt.updateOne({ transportId: '801' }, { $set: { retryEventAt: new Date(0) } });
+      await bridge.recoverPublication();
+      await bridge.recoverPublication();
+      const record = await DotReceipt.findOne({ transportId: '801' }).lean();
+      expect(record?.state).toBe('accepted');
+      expect(events).toEqual([record!.id]);
+    });
+    it('restarts the actual BullMQ scheduler and drains a persisted voice-only request once', async () => {
+      await Dispatch.deleteMany({});
+      const io = media(),
+        service = new Notifications({ ...env, KOKORO_MODEL_DIR: '/fixture' }, io);
+      const bridge = new EventBridge(env, vi.fn());
+      const prefix = 'notice-test-' + randomUUID();
+      const workerRedis = redis.duplicate({ maxRetriesPerRequest: null });
+      const queue = new Queue('callbot-notifications', { connection: redis, prefix });
+      let close = await startNotificationWorker(prefix, redis, workerRedis, service, bridge);
+      try {
+        await close();
+        await service.enqueue({ ...payload('worker-restart'), deliveryMode: 'voice' });
+        close = await startNotificationWorker(prefix, redis, workerRedis, service, bridge);
+        await vi.waitFor(
+          async () =>
+            expect(await service.status('worker-restart')).toMatchObject({
+              voice: { state: 'delivered', telegramMessageId: 72 },
+            }),
+          { timeout: 8000 },
+        );
+        expect(io.text).not.toHaveBeenCalled();
+        expect(io.voice).toHaveBeenCalledOnce();
+      } finally {
+        await close();
+        await queue.obliterate({ force: true });
+        await queue.close();
+        await workerRedis.quit();
+      }
     });
   },
 );

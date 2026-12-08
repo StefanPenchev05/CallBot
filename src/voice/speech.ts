@@ -62,8 +62,10 @@ async function attempt<T>(
   }
   throw new AppError('SPEECH_PROVIDER_FAILED');
 }
-export function createSpeech(env: Env): Recognition & Synthesis {
-  const pool = new InferencePool(env.VOICE_WORKER_CONCURRENCY);
+export function createSpeech(
+  env: Env,
+  pool = new InferencePool(env.VOICE_WORKER_CONCURRENCY),
+): Recognition & Synthesis {
   return {
     transcribe: (pcm, signal, originalOgg) =>
       attempt(
