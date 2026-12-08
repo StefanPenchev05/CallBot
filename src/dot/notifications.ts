@@ -59,6 +59,7 @@ const schema = new Schema(
     rank: Number,
     decision: Boolean,
     decisionTurn: String,
+    decisionCancelledAt: Date,
     expires: { type: Date, required: true },
     purge: { type: Date, required: true },
     due: { type: Date, required: true },
@@ -86,8 +87,8 @@ type Channel = 'text' | 'voice';
 const channels: Channel[] = ['text', 'voice'];
 export interface NotificationMedia {
   synthesize(text: string, stage: (stage: SpeechStage) => void): Promise<Buffer>;
-  text(text: string): Promise<number>;
-  voice(audio: Buffer): Promise<number>;
+  text(text: string, requestReply?: boolean): Promise<number>;
+  voice(audio: Buffer, requestReply?: boolean): Promise<number>;
 }
 export function quiet(env: Env, priority: string, now: Date) {
   if (!env.NOTICE_QUIET_HOURS || (priority === 'urgent' && env.NOTICE_URGENT_OVERRIDE))
@@ -117,7 +118,25 @@ function view(n: Row) {
     failureStage: n[c].failureStage,
     failureCode: n[c].failureCode,
   });
-  return { requestId: n.id, text: summary('text'), voice: summary('voice'), expiresAt: n.expires };
+  const decision = n.decision
+    ? {
+        decisionId: n._id.toString(),
+        state: n.decisionCancelledAt
+          ? 'cancelled'
+          : n.decisionTurn
+            ? 'claimed'
+            : n.expires <= new Date()
+              ? 'expired'
+              : 'open',
+      }
+    : undefined;
+  return {
+    requestId: n.id,
+    ...(decision ? { decision } : {}),
+    text: summary('text'),
+    voice: summary('voice'),
+    expiresAt: n.expires,
+  };
 }
 type Fence = { session: string; sequence: number; transportId: string };
 export class Notifications {
@@ -216,6 +235,7 @@ export class Notifications {
       [
         {
           $set: {
+            decisionCancelledAt: { $cond: ['$decision', '$$NOW', '$$REMOVE'] },
             'text.state': {
               $cond: [{ $eq: ['$text.state', 'pending'] }, 'cancelled', '$text.state'],
             },
@@ -381,8 +401,8 @@ export class Notifications {
     try {
       telegramId =
         c === 'voice'
-          ? await this.media.voice(audio!)
-          : await this.media.text(claimed.map(content).join('\n\n'));
+          ? await this.media.voice(audio!, ...(n.decision ? [true] : []))
+          : await this.media.text(claimed.map(content).join('\n\n'), ...(n.decision ? [true] : []));
       if (!Number.isSafeInteger(telegramId) || telegramId <= 0)
         throw new AppError('INVALID_TELEGRAM_RECEIPT');
     } catch (error) {

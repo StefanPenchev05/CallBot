@@ -28,6 +28,10 @@ import {
 import { DotReceipt, DotSubscription } from '../src/dot/models.js';
 import { Conversation } from '../src/models/Conversation.model.js';
 import { Preference } from '../src/models/Preference.model.js';
+import { VoiceConversation } from '../src/voice/conversation.js';
+import { VoiceJob } from '../src/models/VoiceJob.model.js';
+import { createBot } from '../src/bot/telegram.bot.js';
+import type { Update } from 'telegraf/types';
 import { StoredMessage } from '../src/models/Message.model.js';
 import { SessionService } from '../src/conversation/session.service.js';
 import { createProvider } from '../src/ai/providers/provider.factory.js';
@@ -649,6 +653,181 @@ describe.skipIf(process.env.RUN_INTEGRATION_TESTS !== 'true')(
         voice: { state: 'delivered', telegramMessageId: 81 },
       });
       expect(io.voice).toHaveBeenCalledOnce();
+    });
+    it('binds native Telegram text and transcribed replies after worker restart to distinct delivered decisions', async () => {
+      const prefix = 'decision-' + randomUUID(),
+        cfg = {
+          ...env,
+          QUEUE_PREFIX: prefix,
+          ENABLE_VOICE_INPUT: true,
+          ENABLE_VOICE_REPLIES: false,
+        };
+      const jobsRedis = redis.duplicate({ maxRetriesPerRequest: null });
+      const sessions = new SessionService(cfg, redis);
+      const owner = cfg.TELEGRAM_OWNER_ID,
+        chat = { id: owner, type: 'private' };
+      const actor = { userId: owner, chatId: owner, chatType: 'private' };
+      const notices = new Notifications(cfg, media());
+      const seed = async (id: string, msg: number, channel: 'text' | 'voice') => {
+        return Notice.create({
+          owner,
+          id,
+          source: 'general',
+          decision: true,
+          eventKey: 'general|action-' + id,
+          expires: new Date(Date.now() + 3600000),
+          due: new Date(),
+          purge: new Date(Date.now() + 86400000),
+          text: { state: 'unused' },
+          voice: { state: 'unused' },
+          [channel]: { state: 'delivered', telegramId: msg },
+        });
+      };
+      const a = await seed('decision-a', 901, 'text'),
+        b = await seed('decision-b', 902, 'voice');
+      const sent: object[] = [];
+      const bridge = new EventBridge(cfg, vi.fn(), async (_url, _headers, body) => {
+        const event = JSON.parse(body);
+        if (event.type === 'verification')
+          return { status: 200, body: JSON.stringify({ challenge: event.challenge }) };
+        sent.push(event.data);
+        await bridge.reply(event.data.requestId, 'Received synthetic response.');
+        return { status: 202, body: '' };
+      });
+      await DotSubscription.deleteMany({ owner });
+      await bridge.subscribe(
+        'https://callback.example/decisions',
+        'whsec_' + Buffer.alloc(32, 8).toString('base64'),
+        60000,
+        Math.floor(Date.now() / 1000) + 120,
+      );
+      const responder = dotResponder(cfg, sessions, bridge);
+      const speech = {
+        transcribe: vi.fn(async () => ({
+          text: 'Chief, approve the synthetic test please.',
+          provider: 'fixture',
+          language: 'en' as const,
+          milliseconds: 1,
+        })),
+        synthesize: vi.fn(),
+      };
+      const transport = {
+        receive: vi.fn(async () => opus),
+        activity: vi.fn(async () => true),
+        text: vi.fn(async () => true),
+        audio: vi.fn(async () => true),
+      };
+      const worker = () =>
+        new VoiceConversation(cfg, speech, responder, sessions, transport, jobsRedis);
+      let service = worker();
+      const bot = createBot(cfg, {
+        turn: (actor, input) => service.accept(actor, input),
+        brief: vi.fn(),
+        status: vi.fn(),
+        session: vi.fn(),
+        chat: vi.fn(),
+      });
+      bot.botInfo = {
+        id: 88,
+        is_bot: true,
+        first_name: 'Chief',
+        username: 'fixture',
+        can_join_groups: false,
+        can_read_all_group_messages: false,
+        supports_inline_queries: false,
+      };
+      const update = (id: number, reply: number, body: object) =>
+        ({
+          update_id: id,
+          message: {
+            date: 1,
+            message_id: id,
+            chat,
+            from: { id: owner, is_bot: false, first_name: 'Owner' },
+            reply_to_message: { message_id: reply, date: 1, chat, from: bot.botInfo },
+            ...body,
+          },
+        }) as Update;
+      const queue = new Queue('callbot-voice', { connection: redis, prefix });
+      try {
+        expect(
+          await responder.respond('Chief approve the synthetic test please.', actor, '930'),
+        ).toContain('Which notification');
+        expect(await responder.respond('approve', actor, '931', undefined, true, 999)).toContain(
+          'Which notification',
+        );
+        expect(
+          await responder.respond(
+            'Decision decision-b approve',
+            actor,
+            '932',
+            undefined,
+            false,
+            901,
+          ),
+        ).toContain('do not match');
+        expect(sent).toHaveLength(0);
+        await bot.handleUpdate(update(940, 901, { text: 'approve' }));
+        await bot.handleUpdate(
+          update(941, 902, { voice: { file_id: 'fixture', file_unique_id: 'v', duration: 1 } }),
+        );
+        expect(await VoiceJob.findOne({ ownerId: owner, messageId: 941 }).lean()).toMatchObject({
+          replyTo: 902,
+        });
+        await service.close();
+        service = worker();
+        await service.start(jobsRedis);
+        await vi.waitFor(
+          async () =>
+            expect(
+              await VoiceJob.find({ ownerId: owner, messageId: { $in: [940, 941] } })
+                .sort({ messageId: 1 })
+                .select('state fault attempts')
+                .lean(),
+            ).toMatchObject([{ state: 'completed' }, { state: 'completed' }]),
+          { timeout: 8000 },
+        );
+        expect(speech.transcribe).toHaveBeenCalledOnce();
+        expect(sent).toMatchObject([
+          {
+            text: 'approve',
+            decision: {
+              decisionId: a._id.toString(),
+              notificationId: a.id,
+              telegramMessageId: 901,
+              relatedEventId: 'action-decision-a',
+            },
+          },
+          {
+            text: 'Chief, approve the synthetic test please.',
+            decision: {
+              decisionId: b._id.toString(),
+              notificationId: b.id,
+              telegramMessageId: 902,
+              relatedEventId: 'action-decision-b',
+            },
+          },
+        ]);
+        expect(await responder.respond('approve', actor, '942', undefined, true, 902)).toContain(
+          'unavailable',
+        );
+        const expired = await seed('too-late', 903, 'voice');
+        await Notice.updateOne({ _id: expired._id }, { $set: { expires: new Date(0) } });
+        expect(await responder.respond('approve', actor, '943', undefined, true, 903)).toContain(
+          'unavailable',
+        );
+        await seed('revoked', 904, 'voice');
+        await notices.cancel('revoked');
+        expect(await responder.respond('approve', actor, '944', undefined, true, 904)).toContain(
+          'unavailable',
+        );
+        expect(sent).toHaveLength(2);
+      } finally {
+        await service.close();
+        await queue.obliterate({ force: true });
+        await queue.close();
+        await jobsRedis.quit();
+      }
     });
   },
 );

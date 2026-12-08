@@ -230,13 +230,15 @@ async function main() {
     const service = new Notifications(env, {
       synthesize: async (text, stage) =>
         (await local.synthesize(text, AbortSignal.timeout(env.TTS_TIMEOUT_MS), stage)).audio,
-      text: async (text) =>
+      text: async (text, requestReply) =>
         (
           await bot.telegram.sendMessage(owner, text, {
             link_preview_options: { is_disabled: true },
+            ...(requestReply ? { reply_markup: { force_reply: true as const } } : {}),
           })
         ).message_id,
-      voice: async (audio) => (await transport.audio(owner, audio)).message_id,
+      voice: async (audio, requestReply) =>
+        (await transport.audio(owner, audio, requestReply)).message_id,
     });
     notices = service;
     closeNotices = await startNotificationWorker(

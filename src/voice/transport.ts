@@ -6,7 +6,7 @@ export interface VoiceTransport {
   activity(owner: number): Promise<unknown>;
   receive(file: string, signal: AbortSignal): Promise<Buffer>;
   text(owner: number, text: string, disablePreview?: boolean): Promise<unknown>;
-  audio(owner: number, audio: Buffer): Promise<unknown>;
+  audio(owner: number, audio: Buffer, requestReply?: boolean): Promise<unknown>;
 }
 export function telegramVoice(env: Env, telegram: Telegram) {
   return {
@@ -22,13 +22,14 @@ export function telegramVoice(env: Env, telegram: Telegram) {
       disablePreview
         ? telegram.sendMessage(owner, text, { link_preview_options: { is_disabled: true } })
         : telegram.sendMessage(owner, text),
-    audio: (owner, audio) =>
+    audio: (owner, audio, requestReply = false) =>
       telegram.sendVoice(
         owner,
         Input.fromBuffer(
           audio,
           audio.toString('ascii', 0, 4) === 'OggS' ? 'chief.ogg' : 'chief.mp3',
         ),
+        ...(requestReply ? [{ reply_markup: { force_reply: true as const } }] : []),
       ),
   } satisfies VoiceTransport;
 }

@@ -217,6 +217,8 @@ export function dotMcp(
                       text: z.string(),
                       decision: z
                         .object({
+                          decisionId: z.string(),
+                          telegramMessageId: z.number().int().positive(),
                           notificationId: id,
                           relatedEventId: z.string().optional(),
                           source: z.string(),

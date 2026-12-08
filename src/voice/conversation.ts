@@ -99,7 +99,7 @@ export class VoiceConversation {
           updateId: input.updateId,
           text: input.text,
           fileId: input.fileId,
-          replyTo:input.replyTo,
+          replyTo:input.replyTo ?? null,
         });
         accepted = true;
         break;

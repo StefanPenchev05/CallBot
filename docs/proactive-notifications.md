@@ -54,3 +54,20 @@ Use fresh IDs on a later acceptance run. Quiet hours, rate limits and normal pro
 Leave `phase3-voice-01` in its recorded state. Restart the local acceptance launcher with the rebuilt server. In Chief, request `send_voice_briefing` with request ID `phase3-voice-02`, source `general`, title “Voice check” and message “Stefan, this is a synthetic voice delivery check.” Omit the related event ID. Review and approve once. Query `get_delivery_status` with the fresh ID and check the private chat for a playable note. A passing test has both a Telegram message ID and owner-confirmed playback.
 
 The launcher logs processing stages under a request reference consisting of the first 20 hex characters of SHA-256 of the request ID. For the retest, obtain it locally using `printf %s phase3-voice-02 | shasum -a 256 | cut -c1-20`. Inspect the encoding byte count, upload start, Telegram acceptance, and receipt persistence. Failures expose an allowlisted code when available. Pre-connection DNS failures and refused connections can retry. A lost response after a possible upload remains held for inspection.
+
+### Decision correlation acceptance
+
+Restart the rebuilt acceptance launcher. In Chief, request `send_voice_briefing` with these arguments and approve the synthetic Telegram delivery.
+
+```json
+{
+  "requestId": "phase3-decision-02",
+  "source": "general",
+  "title": "Synthetic decision",
+  "message": "Please reply to this voice note to acknowledge a fictional rehearsal.",
+  "relatedEventId": "synthetic-rehearsal-02",
+  "decisionRequested": true
+}
+```
+
+Ask Chief to read back only the correlation fields from the next instruction and take no external action. Check `get_delivery_status` for the decision identity and the accepted voice message ID. Use Telegram’s **Reply** on that exact note and confirm the reply preview is visible while recording “I approve the synthetic rehearsal.” On the signed event, Chief should report `decision.notificationId=phase3-decision-02`, the same `decision.telegramMessageId` and `decision.decisionId` as the receipt, and `decision.relatedEventId=synthetic-rehearsal-02`, together with the spoken response. The event’s top-level request ID identifies the new Telegram turn. A generic approval without a target should produce local clarification. Cancelling a decision notification closes it to further responses even if Telegram already accepted its delivery. Native app actions retain their own approval requirements.

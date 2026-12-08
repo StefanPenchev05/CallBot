@@ -114,6 +114,8 @@ export function createBot(env: Env, services: BotServices) {
     });
   }
   bot.on(['voice', 'audio'], async (ctx) => {
+    if (ctx.message.reply_to_message && ctx.message.reply_to_message.chat.id !== ctx.chat.id)
+      return ctx.reply('Please reply to the original notification in this chat.');
     if (!services.turn || !env.ENABLE_VOICE_INPUT)
       return ctx.reply('Voice input is disabled. Please use text.');
     const clip = 'voice' in ctx.message ? ctx.message.voice : ctx.message.audio;
@@ -131,6 +133,8 @@ export function createBot(env: Env, services: BotServices) {
     if (result) await ctx.reply(result);
   });
   bot.on('text', async (ctx) => {
+    if (ctx.message.reply_to_message && ctx.message.reply_to_message.chat.id !== ctx.chat.id)
+      return ctx.reply('Please reply to the original notification in this chat.');
     if (services.turn) {
       const result = await services.turn(
         { userId: ctx.from.id, chatId: ctx.chat.id, chatType: ctx.chat.type },

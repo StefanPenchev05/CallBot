@@ -128,17 +128,6 @@ export class EventBridge implements DotBridge {
     if (record.state === 'closed' || record.expires <= new Date())
       throw new AppError('DOT_REQUEST_CLOSED');
     if (record.state !== 'pending') return;
-    const body = JSON.stringify({
-      eventId: input.requestId,
-      name: eventName,
-      timestamp: record.createdAt.toISOString(),
-      data: {
-        requestId: input.requestId,
-        text: input.text,
-        ...(record.decision?.notificationId ? { decision: record.decision } : {}),
-      },
-      cursor: null,
-    });
     for (let attempt = 0; attempt < 3; attempt++) {
       const sub = await DotSubscription.findOne({
         owner: this.owner,
@@ -156,6 +145,39 @@ export class EventBridge implements DotBridge {
         !(await this.currentTurn(record.session, record.sequence, record.transportId))
       )
         throw new AppError('DOT_REQUEST_CLOSED');
+      let decision;
+      if (record.decision?.notificationId) {
+        const bound = await Notice.findOne({
+          owner: this.owner,
+          id: record.decision.notificationId,
+          ...(record.decision.decisionId ? { _id: record.decision.decisionId } : {}),
+          decision: true,
+          decisionTurn: record.id,
+          decisionCancelledAt: null,
+          expires: { $gt: new Date() },
+        }).lean();
+        const accepted = bound
+          ? [bound.text, bound.voice]
+              .filter((ch) => ch.state === 'delivered' && ch.telegramId)
+              .map((ch) => ch.telegramId)
+          : [];
+        const telegramMessageId = record.decision.telegramMessageId ?? accepted[0];
+        if (!bound || !telegramMessageId || !accepted.includes(telegramMessageId)) {
+          await DotReceipt.updateOne(
+            { _id: record._id, state: 'pending' },
+            { $set: { state: 'closed' } },
+          );
+          throw new AppError('DOT_REQUEST_CLOSED');
+        }
+        decision = { ...record.decision, decisionId: bound._id.toString(), telegramMessageId };
+      }
+      const body = JSON.stringify({
+        eventId: input.requestId,
+        name: eventName,
+        timestamp: record.createdAt.toISOString(),
+        data: { requestId: input.requestId, text: input.text, ...(decision ? { decision } : {}) },
+        cursor: null,
+      });
       const claim = await DotReceipt.updateOne(
         {
           _id: record._id,
@@ -400,6 +422,7 @@ export function dotResponder(
         const pending = {
           owner: ownerId,
           decision: true,
+          decisionCancelledAt: null,
           expires: { $gt: new Date() },
           $or: [{ 'text.state': 'delivered' }, { 'voice.state': 'delivered' }],
         };
@@ -418,8 +441,10 @@ export function dotResponder(
         const decisionId = match?.[1] ?? quoted?.id;
         if (
           !decisionId &&
-          /^(yes|no|ok(?:ay)?|approve(?:d)?|do it|send it|go ahead)[.!?]*$/i.test(text.trim()) &&
-          (await Notice.exists(pending))
+          (/\b(approv(?:e|ed|al)|confirm(?:ed)?|authori[sz]e|reject|decline|go ahead|do it|send it)\b/i.test(
+            text,
+          ) ||
+            /^\s*(yes|no|ok(?:ay)?)\b/i.test(text))
         )
           return 'Which notification do you mean? Reply with Decision, its request ID, and your response.';
         const session = await sessions.resume();
@@ -432,7 +457,19 @@ export function dotResponder(
           .digest('hex');
         const decision = decisionId
           ? await Notice.findOneAndUpdate(
-              { ...pending, id: decisionId, decisionTurn: { $in: [null, id] } },
+              {
+                ...pending,
+                id: decisionId,
+                decisionTurn: { $in: [null, id] },
+                ...(replyTo
+                  ? {
+                      $or: [
+                        { 'text.telegramId': replyTo, 'text.state': 'delivered' },
+                        { 'voice.telegramId': replyTo, 'voice.state': 'delivered' },
+                      ],
+                    }
+                  : {}),
+              },
               { $set: { decisionTurn: id } },
               { returnDocument: 'after' },
             ).lean()
@@ -457,6 +494,9 @@ export function dotResponder(
               decision: decision
                 ? {
                     notificationId: decision.id,
+                    decisionId: decision._id.toString(),
+                    telegramMessageId:
+                      replyTo ?? decision.text.telegramId ?? decision.voice.telegramId,
                     source: decision.source,
                     relatedEventId: decision.eventKey?.slice(decision.source!.length + 1),
                   }
