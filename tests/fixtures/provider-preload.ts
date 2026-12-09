@@ -1,7 +1,16 @@
 // Test-only transport replacement. Production code never imports this module.
 import { Telegram } from 'telegraf';
 const endpoint = process.env.CALLBOT_TEST_TRANSPORT;
-if (process.env.NODE_ENV !== 'test' || !endpoint || !/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint))
+if (
+  (process.env.NODE_ENV !== 'test' &&
+    !(
+      process.env.NODE_ENV === 'production' &&
+      process.env.TELEGRAM_BOT_TOKEN === '999:fixture-token' &&
+      process.env.DOTENV_CONFIG_PATH === '/dev/null'
+    )) ||
+  !endpoint ||
+  !/^http:\/\/127\.0\.0\.1:\d+$/.test(endpoint)
+)
   throw new Error('Test transport requires an explicit loopback server');
 const nativeFetch = globalThis.fetch;
 Telegram.prototype.callApi = async function (method, payload, options) {
@@ -16,7 +25,10 @@ Telegram.prototype.callApi = async function (method, payload, options) {
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error('Synthetic Telegram transport failure');
+    if (!response.ok)
+      throw Object.assign(new Error('Synthetic Telegram transport failure'), {
+        status: response.status,
+      });
     return await response.json();
   } finally {
     options?.signal?.removeEventListener('abort', abort);

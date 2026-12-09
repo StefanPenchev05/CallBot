@@ -5,6 +5,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import mongoose, { type Connection } from 'mongoose';
 import { Redis } from 'ioredis';
+import { Queue } from 'bullmq';
 import { z } from 'zod';
 import { createQueues, type Queues } from '../src/scheduling/queues.js';
 import { BRIEFING_SCHEDULER_ID } from '../src/scheduling/schedule.service.js';
@@ -57,7 +58,12 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
   let database: string;
   let uri: string;
   let failPolling: boolean;
-  let updates: ReturnType<typeof message>[];
+  let webhookUrl: string;
+  let pollStatus: number;
+  let holdConfirmation: boolean;
+  let attemptedConfirmation: boolean;
+  let pollRequests: number;
+  let updates: { update_id: number; message: object }[];
   let sent: { chat_id: number; text: string }[];
   let openaiCalls: number;
   let output: string;
@@ -145,12 +151,23 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
               username: 'callbot_fixture',
             }),
           );
-        else if (req.url === '/telegram/deleteWebhook') {
+        else if (req.url === '/telegram/getWebhookInfo') {
           res.statusCode = failPolling ? 401 : 200;
-          res.end('true');
+          res.end(JSON.stringify({ url: webhookUrl }));
         } else if (req.url === '/telegram/getUpdates') {
           const { offset } = z.object({ offset: z.number().default(0) }).parse(body);
-          const pending = updates.filter((update) => update.update_id >= offset);
+          pollRequests++;
+          if (pollStatus) {
+            res.statusCode = pollStatus;
+            res.end('{}');
+            return;
+          }
+          if (offset > 0 && holdConfirmation) {
+            attemptedConfirmation = true;
+            return; // Simulate a request that never reached Telegram's acknowledgment boundary.
+          }
+          updates = updates.filter((update) => update.update_id >= offset);
+          const pending = updates.slice();
           await new Promise((resolve) => setTimeout(resolve, 40));
           res.end(JSON.stringify(pending));
         } else if (req.url === '/telegram/sendMessage') {
@@ -281,6 +298,11 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
     queues = createQueues(redis, prefix);
     port = await freePort();
     failPolling = false;
+    webhookUrl = '';
+    pollStatus = 0;
+    holdConfirmation = false;
+    attemptedConfirmation = false;
+    pollRequests = 0;
     updates = [];
     sent = [];
     openaiCalls = 0;
@@ -309,7 +331,7 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
           REDIS_URL: redisUrl,
           QUEUE_PREFIX: prefix,
           ASSISTANT_MODE: 'explicit-fallback',
-  TELEGRAM_BOT_TOKEN: '999:fixture-token',
+          TELEGRAM_BOT_TOKEN: '999:fixture-token',
           TELEGRAM_OWNER_ID: '123',
           TELEGRAM_MODE: 'polling',
           OPENAI_API_KEY: 'fixture-key',
@@ -531,6 +553,122 @@ describe.skipIf(!enabled)('actual application startup with mocked provider trans
     );
     expect(output).not.toMatch(/fixture-token|fixture-key|fixture-github/);
   }, 60_000);
+  it('runs outbound-only in production, recovers from transport failure and cancels an outstanding poll', async () => {
+    pollStatus = 503;
+    start({ NODE_ENV: 'production' });
+    await eventually(async () => pollRequests >= 2);
+    expect((await fetch(`http://127.0.0.1:${port}/health/ready`)).status).toBe(503);
+    expect(
+      (await fetch(`http://127.0.0.1:${port}/webhooks/telegram`, { method: 'POST' })).status,
+    ).toBe(404);
+    pollStatus = 0;
+    holdConfirmation = true;
+    updates.push(message(70, '/help'));
+    await eventually(async () => attemptedConfirmation && sent.length === 1);
+    expect((await fetch(`http://127.0.0.1:${port}/health/ready`)).status).toBe(200);
+    child!.kill('SIGTERM');
+    expect(await exited).toBe(0);
+    expect(updates).toHaveLength(1);
+    holdConfirmation = false;
+    start({ NODE_ENV: 'production' });
+    await eventually(async () => updates.length === 0);
+    expect(sent).toHaveLength(1);
+  }, 25_000);
+
+  it('carries polled text and voice reply IDs into the durable conversation queue for the private owner', async () => {
+    const voice = new Queue('callbot-voice', { connection: redis, prefix });
+    await voice.pause();
+    try {
+      start({
+        NODE_ENV: 'production',
+        ASSISTANT_MODE: 'dot',
+        ENABLE_VOICE_INPUT: 'true',
+        ENABLE_VOICE_REPLIES: 'false',
+        WHISPER_MODEL_PATH: '/synthetic-model',
+        SPEECH_LOCAL_ONLY: 'true',
+      });
+      updates.push(message(101, '/start'));
+      await eventually(async () => sent.length === 1);
+      const original = message(88, 'Synthetic decision').message;
+      const ownerMessage = message(103, '').message;
+      updates.push(
+        {
+          update_id: 102,
+          message: { ...message(102, 'Synthetic reply').message, reply_to_message: original },
+        },
+        {
+          update_id: 103,
+          message: {
+            ...ownerMessage,
+            text: undefined,
+            reply_to_message: original,
+            voice: { file_id: 'synthetic', file_unique_id: 'v', duration: 1 },
+          },
+        },
+        message(104, 'Private chat required', 123, true),
+      );
+      const jobs = connection.collection('voicejobs');
+      await eventually(async () => (await jobs.countDocuments()) === 2);
+      expect(await jobs.findOne({ updateId: 102 })).toMatchObject({
+        ownerId: 123,
+        replyTo: 88,
+        text: 'Synthetic reply',
+      });
+      expect(await jobs.findOne({ updateId: 103 })).toMatchObject({
+        ownerId: 123,
+        replyTo: 88,
+        fileId: 'synthetic',
+      });
+      await eventually(async () => updates.length === 0);
+      expect(await queues.telegram.getJob('update-104')).toBeUndefined();
+      expect(chatCalls).toBe(0);
+    } finally {
+      if (child?.exitCode === null) child.kill('SIGTERM');
+      if (exited) await exited;
+      await voice.obliterate({ force: true });
+      await voice.close();
+    }
+  }, 20_000);
+
+  it('fences a second release before workers start and recovers an unconfirmed update after SIGKILL', async () => {
+    holdConfirmation = true;
+    updates.push(message(80, '/help'));
+    start();
+    await eventually(async () => attemptedConfirmation && sent.length === 1);
+    const contender = spawn(process.execPath, child!.spawnargs.slice(1), {
+      env: { ...childEnv, PORT: String(await freePort()), QUEUE_PREFIX: prefix + '-other' },
+      stdio: 'ignore',
+    });
+    expect((await once(contender, 'exit'))[0]).toBe(1);
+    expect(await redis.keys(prefix + '-other:*')).toEqual([]);
+    child!.kill('SIGKILL');
+    expect(await exited).toBe(null);
+    const { createHash } = await import('node:crypto');
+    const leaseKey =
+      'callbot:telegram-consumer:' + createHash('sha256').update('999').digest('hex');
+    expect(await redis.pttl(leaseKey)).toBeGreaterThan(0);
+    // Wait for the crashed process's real lease; never delete a competing lease.
+    await eventually(async () => (await redis.exists(leaseKey)) === 0, 65_000);
+    holdConfirmation = false;
+    start();
+    await eventually(async () => updates.length === 0);
+    expect(await queues.telegram.getCompletedCount()).toBe(1);
+    expect(sent).toHaveLength(1);
+  }, 85_000);
+
+  it.each(['active webhook', 'competing poller'])(
+    'halts on %s without discarding pending updates',
+    async (conflict) => {
+      if (conflict === 'active webhook') webhookUrl = 'https://example.invalid/fixture';
+      else pollStatus = 409;
+      updates.push(message(90, '/help'));
+      start();
+      expect(await exited).toBe(78);
+      expect(updates).toHaveLength(1);
+      expect(pollRequests).toBe(conflict === 'active webhook' ? 0 : 1);
+    },
+  );
+
   it('exits nonzero if Telegram polling cannot start', async () => {
     failPolling = true;
     start();

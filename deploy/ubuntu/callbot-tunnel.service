@@ -1,0 +1,30 @@
+[Unit]
+Description=Chief outbound Secure MCP Tunnel
+After=network-online.target callbot.service
+Wants=network-online.target
+ConditionPathExists=/etc/callbot/primary.enabled
+StartLimitIntervalSec=0
+
+[Service]
+User=chief-tunnel
+Group=chief-socket
+WorkingDirectory=/opt/callbot
+EnvironmentFile=/etc/callbot/tunnel.env
+ExecStartPre=/opt/callbot/deploy/ubuntu/check-ingress.sh
+ExecStart=/opt/callbot/runtime/bin/tunnel-client run --control-plane.api-key env:CONTROL_PLANE_API_KEY "--mcp.server-url=channel=main,url=${DOT_MCP_RESOURCE},unix-socket=/run/chief-mcp/mcp.sock" --mcp.oauth-discovery auto "--mcp.oauth-trusted-origin=${AUTH0_ORIGIN}" --ca-bundle=/run/chief-mcp/cert.pem --health.listen-addr=127.0.0.1:3040
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=chief-tunnel
+Environment=HOME=/var/lib/chief-tunnel
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,41 @@
+[Unit]
+Description=CallBot Telegram and private Dot MCP service
+After=network-online.target mongod.service redis-server.service
+Wants=network-online.target mongod.service redis-server.service
+ConditionPathExists=/etc/callbot/primary.enabled
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=callbot
+Group=chief-socket
+WorkingDirectory=/opt/callbot
+EnvironmentFile=/etc/callbot/app.env
+Environment=PATH=/opt/callbot/runtime/node/bin:/usr/bin:/bin
+RuntimeDirectory=chief-mcp
+RuntimeDirectoryMode=0750
+StateDirectory=callbot
+StateDirectoryMode=0700
+LoadCredential=mcp.key:/etc/callbot/tls/key.pem
+LoadCredential=mcp.crt:/etc/callbot/tls/cert.pem
+ExecStartPre=/usr/bin/install -m 0600 %d/mcp.key /run/chief-mcp/key.pem
+ExecStartPre=/usr/bin/install -m 0640 %d/mcp.crt /run/chief-mcp/cert.pem
+ExecStartPre=/opt/callbot/runtime/node/bin/node deploy/ubuntu/preflight.mjs
+ExecStart=/opt/callbot/runtime/node/bin/node dist/server.js
+Restart=always
+RestartPreventExitStatus=78
+RestartSec=5
+TimeoutStopSec=40
+KillMode=mixed
+UMask=0007
+MemoryMax=6G
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

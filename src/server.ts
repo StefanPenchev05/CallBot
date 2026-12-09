@@ -1,3 +1,5 @@
+import { acquireConsumer, pollTelegram, telegramPollingApi } from './bot/polling.js';
+import { createHash } from 'node:crypto';
 import { startNotificationWorker } from './dot/notification-worker.js';
 import { Notifications } from './dot/notifications.js';
 import { InferencePool } from './voice/inference.js';
@@ -65,6 +67,19 @@ async function main() {
   const redis = createRedis(env.REDIS_URL);
   const workerRedis = createRedis(env.REDIS_URL, true);
   await Promise.all([redis.connect(), workerRedis.connect()]);
+  const botIdentity = env.TELEGRAM_BOT_TOKEN.split(':', 1)[0]!;
+  const lease = await acquireConsumer(
+    redis,
+    createHash('sha256').update(botIdentity).digest('hex'),
+  );
+  const cancelPolling = new AbortController();
+  let stopOnLeaseLoss: () => void = () => process.exit(1);
+  const heartbeat = setInterval(() => {
+    void lease.renew().catch(() => {
+      logger.error('Telegram consumer lease unavailable');
+      stopOnLeaseLoss();
+    });
+  }, 10_000);
   const queues = createQueues(redis, env.QUEUE_PREFIX);
   const events = new EventRepository();
   const provider = env.ASSISTANT_MODE === 'explicit-fallback' ? createProvider(env) : undefined;
@@ -251,6 +266,10 @@ async function main() {
   }
   let stopping = false;
   let telegramReady = false;
+  let polling: Promise<void> | undefined;
+  async function admitUpdate(update: Update) {
+    await queues.telegram.add('update', update, { jobId: `update-${update.update_id}` });
+  }
   const router = bridge ? dotMcp(env, bridge, undefined, notices) : undefined;
   const app = createApp({
     dotRouter: env.DOT_MCP_LOCAL_PORT ? undefined : router,
@@ -270,8 +289,7 @@ async function main() {
         ? {
             secret: env.TELEGRAM_WEBHOOK_SECRET!,
             handle: async (update) => {
-              const data = update as Update;
-              await queues.telegram.add('update', data, { jobId: `update-${data.update_id}` });
+              await admitUpdate(update as Update);
             },
           }
         : undefined,
@@ -279,29 +297,38 @@ async function main() {
   // A local tunnel profile gets a dedicated MCP listener with no operational routes.
   const mcpServer = router && env.DOT_MCP_LOCAL_PORT ? listenDotIngress(router, env) : undefined;
   const server = app.listen(
-    { port: env.PORT, host: env.DOT_MCP_LOCAL_PORT ? '127.0.0.1' : undefined },
+    {
+      port: env.PORT,
+      host:
+        env.DOT_MCP_LOCAL_PORT || (env.NODE_ENV === 'production' && env.TELEGRAM_MODE === 'polling')
+          ? '127.0.0.1'
+          : undefined,
+    },
     () => logger.info({ port: env.PORT }, 'CallBot listening'),
   );
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
-    const deadline = setTimeout(() => process.exit(1), 25_000).unref();
+    const deadline = setTimeout(() => process.exit(process.exitCode || 1), 25_000).unref();
     const closed = Promise.all(
       [server, ...(mcpServer ? [mcpServer] : [])].map(
         (listener) => new Promise<void>((resolve) => listener.close(() => resolve())),
       ),
     );
-    try {
-      bot.stop();
-    } catch {
-      /* Polling may not have started or webhook mode is active. */
-    }
+    cancelPolling.abort();
+    await polling;
+    await Promise.all(workers.map((w) => w.close()));
     await closeNotices?.();
     await voice?.close();
-    await Promise.all(workers.map((w) => w.close()));
     await Promise.all(Object.values(queues).map((q) => q.close()));
+    clearInterval(heartbeat);
+    await lease.release().catch(() => logger.warn('Telegram consumer lease will expire'));
     await Promise.all([redis.quit(), workerRedis.quit(), mongoose.disconnect(), closed]);
     clearTimeout(deadline);
+  };
+  stopOnLeaseLoss = () => {
+    process.exitCode = 1;
+    void shutdown();
   };
   process.once('SIGTERM', () => void shutdown());
   process.once('SIGINT', () => void shutdown());
@@ -313,16 +340,32 @@ async function main() {
     });
     telegramReady = true;
   } else {
-    void bot
-      .launch({ allowedUpdates: ['message'] }, () => {
-        telegramReady = true;
-      })
-      .catch((error: unknown) => {
-        process.exitCode = 1;
-        telegramReady = false;
-        logger.error({ error: errorInfo(error) }, 'Polling stopped');
-        void shutdown();
-      });
+    polling = pollTelegram(
+      {
+        ...telegramPollingApi(bot),
+        admit: async (update) => {
+          const msg = 'message' in update ? update.message : undefined;
+          if (
+            msg?.from?.id === env.TELEGRAM_OWNER_ID &&
+            msg.chat.type === 'private' &&
+            msg.chat.id === env.TELEGRAM_OWNER_ID
+          )
+            await admitUpdate(update);
+        },
+        renew: lease.renew,
+        ready: (value) => {
+          telegramReady = value;
+        },
+      },
+      cancelPolling.signal,
+    ).catch((error: unknown) => {
+      if (cancelPolling.signal.aborted) return;
+      const info = errorInfo(error);
+      process.exitCode = info.status === 409 ? 78 : 1;
+      telegramReady = false;
+      logger.error({ error: info }, 'Polling stopped');
+      void shutdown();
+    });
   }
 }
 void main().catch((error: unknown) => {

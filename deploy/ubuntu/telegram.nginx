@@ -1,0 +1,17 @@
+# Optional webhook transport only. The production polling profile leaves this file unused.
+# Substitute WEBHOOK_HOST with the actual public name before installing this site.
+server {
+    listen 443 ssl;
+    server_name WEBHOOK_HOST;
+    ssl_certificate /etc/letsencrypt/live/WEBHOOK_HOST/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/WEBHOOK_HOST/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log off;
+    client_max_body_size 256k;
+    location = /webhooks/telegram {
+        limit_except POST { deny all; }
+        proxy_pass http://127.0.0.1:3035;
+        proxy_http_version 1.1;
+    }
+    location / { return 404; }
+}

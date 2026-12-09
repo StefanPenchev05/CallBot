@@ -63,7 +63,7 @@ const schema = z
       .default('bull'),
     TELEGRAM_BOT_TOKEN: z.string().min(1),
     TELEGRAM_OWNER_ID: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    TELEGRAM_MODE: z.enum(['polling', 'webhook']).default('polling'),
+    TELEGRAM_MODE: z.enum(['polling', 'webhook']).optional(),
     TELEGRAM_WEBHOOK_URL: optional,
     TELEGRAM_WEBHOOK_SECRET: optional,
     ...dotConfig,
@@ -249,11 +249,11 @@ const schema = z
           message: 'Use 32–256 URL-safe characters',
         });
     }
-    if (env.NODE_ENV === 'production' && env.TELEGRAM_MODE !== 'webhook')
+    if (env.NODE_ENV === 'production' && !env.TELEGRAM_MODE)
       ctx.addIssue({
         code: 'custom',
         path: ['TELEGRAM_MODE'],
-        message: 'Production requires webhook mode',
+        message: 'Explicitly select polling or webhook in production',
       });
     const gmail =
       env.ENABLE_GMAIL ??
@@ -306,6 +306,7 @@ export function parseEnv(input: NodeJS.ProcessEnv) {
   const env = schema.parse(input);
   return {
     ...env,
+    TELEGRAM_MODE: env.TELEGRAM_MODE ?? 'polling',
     ENABLE_VOICE_REPLIES:
       env.ENABLE_VOICE_REPLIES ??
       (env.ENABLE_VOICE_INPUT || env.VOICE_REPLY_MODE === 'always_voice'),
